@@ -1,0 +1,46 @@
+{
+  "name": "sahabatkreator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SahabatKreator — agentic chat CRM & social content scheduler. Multi-tenant, white-label, Cloudflare-native.",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n web,api -c magenta,cyan \"vite\" \"wrangler dev --local --port 8787\"",
+    "dev:api": "wrangler dev --local --port 8787",
+    "dev:web": "vite",
+    "build": "vite build",
+    "deploy": "vite build && wrangler deploy",
+    "db:local": "wrangler d1 execute sahabatkreator --local --file=./migrations/0001_init.sql",
+    "db:seed": "wrangler d1 execute sahabatkreator --local --file=./migrations/0002_seed.sql",
+    "db:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0001_init.sql",
+    "db:seed:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0002_seed.sql",
+    "db:flows": "wrangler d1 execute sahabatkreator --local --file=./migrations/0003_flows.sql",
+    "db:flows:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0003_flows.sql",
+    "db:triggers": "wrangler d1 execute sahabatkreator --local --file=./migrations/0004_flow_triggers.sql",
+    "db:triggers:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0004_flow_triggers.sql",
+    "db:snippets": "wrangler d1 execute sahabatkreator --local --file=./migrations/0005_saved_replies.sql",
+    "db:snippets:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0005_saved_replies.sql",
+    "db:broadcast": "wrangler d1 execute sahabatkreator --local --file=./migrations/0006_broadcast.sql",
+    "db:broadcast:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0006_broadcast.sql",
+    "db:plans": "wrangler d1 execute sahabatkreator --local --file=./migrations/0007_plans_admin.sql",
+    "db:plans:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0007_plans_admin.sql",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "hono": "^4.6.14",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "reactflow": "^11.11.4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "playwright": "^1.65.1",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11",
+    "wrangler": "^4.169.1"
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sahabatkreator",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-03-10",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "assets": {
+    "directory": "./dist/web",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/webhooks/*", "/t/*", "/m/*", "/health"]
+  },
+
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+
+  // The apex is a Workers Custom Domain: Cloudflare creates and manages the
+  // DNS record + certificate automatically on deploy.
+  "routes": [
+    { "pattern": "sahabatkreator.my.id", "custom_domain": true }
+  ],
+
+  // ─── Data ────────────────────────────────────────────────────────────────
+  // Create with: npx wrangler d1 create sahabatkreator
+  // then paste the returned database_id below.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sahabatkreator",
+      "database_id": "768e73ce-74a0-4ec4-a44f-ed9cfcc311d5",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Create with: npx wrangler r2 bucket create sahabatkreator-media
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "sahabatkreator-media"
+    }
+  ],
+
+  // Create with: npx wrangler queues create sahabatkreator-jobs
+  "queues": {
+    "producers": [
+      {
+        "binding": "JOBS",
+        "queue": "sahabatkreator-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "sahabatkreator-jobs",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "dead_letter_queue": "sahabatkreator-dlq"
+      }
+    ]
+  },
+
+  // Realtime inbox fan-out (one Durable Object per tenant).
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INBOX_ROOM",
+        "class_name": "InboxRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["InboxRoom"]
+    }
+  ],
+
+  // Workers AI powers the agentic layer (no external key required).
+  "ai": {
+    "binding": "AI"
+  },
+
+  // Publish sweeper + inbox reconciliation.
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+
+  "vars": {
+    "APP_NAME": "SahabatKreator",
+    "APP_URL": "https://sahabatkreator.my.id",
+    "DEFAULT_TENANT": "sahabatkreator",
+    "AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+  }
+}

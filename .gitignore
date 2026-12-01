@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.env.example
+token.txt
+*.log
+.DS_Store
+Thumbs.db
+
+# Ad-hoc Playwright verification scripts and screenshots
+tmp/
