@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Env, Variables } from "../types";
 import { all, one, run, audit } from "../lib/db";
-import { requireAuth, requireRole } from "../lib/auth";
+import { requireAuth, requireRole, purgeTenantPublicCache } from "../lib/auth";
 import { newId, randomToken, generateApiKey, sha256 } from "../lib/crypto";
 import { quotaFor, quotaPayload } from "../lib/limits";
 
@@ -119,6 +119,8 @@ settings.patch("/", requireRole("admin", "owner"), async (c) => {
 
   const sets: string[] = [];
   const values: unknown[] = [];
+  // Tracked so the old domain's cached branding is purged too when it changes.
+  let nextDomain: string | null = tenant.domain;
 
   for (const [key, column] of Object.entries(map)) {
     if (body[key] !== undefined) {
@@ -129,6 +131,7 @@ settings.patch("/", requireRole("admin", "owner"), async (c) => {
         }
         sets.push("domain = ?");
         values.push(domain);
+        nextDomain = domain;
         continue;
       }
       sets.push(`${column} = ?`);
@@ -156,6 +159,14 @@ settings.patch("/", requireRole("admin", "owner"), async (c) => {
     action: "settings.updated",
     meta: { fields: Object.keys(body) },
   });
+
+  // Branding is edge-cached for the login page; drop it now so the change is
+  // visible on the next load instead of up to a TTL later.
+  await purgeTenantPublicCache(
+    c.env,
+    { slug: tenant.slug, domain: nextDomain },
+    [tenant.domain, c.req.header("host")],
+  );
 
   return c.json({ ok: true });
 });

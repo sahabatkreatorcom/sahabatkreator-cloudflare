@@ -3,6 +3,7 @@ import type { Env, Variables } from "../types";
 import { all, run, one, audit } from "../lib/db";
 import { requireAuth, requireRole } from "../lib/auth";
 import { newId } from "../lib/crypto";
+import { cacheStore, edgeKey, type BackgroundTasks } from "../lib/cache";
 
 const media = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -123,11 +124,33 @@ media.delete("/:id", requireRole("admin", "owner"), async (c) => {
 });
 
 /**
+ * Objects above this size are streamed straight from R2 without touching the
+ * edge cache. `cache.put()` needs a buffered body, and a 25 MB video would
+ * otherwise land in Worker memory on every cold colo.
+ */
+const EDGE_CACHE_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
  * Public media serving. Instagram, TikTok and Facebook fetch these URLs
  * server-side, so this route is intentionally unauthenticated — keys contain a
  * random id and are not guessable.
+ *
+ * Keys are `${tenantId}/${uploadId}.${ext}` and never rewritten, so the response
+ * is immutable and safe to hold at the edge indefinitely.
  */
-export async function serveMedia(env: Env, key: string): Promise<Response> {
+export async function serveMedia(
+  env: Env,
+  key: string,
+  ctx?: BackgroundTasks,
+): Promise<Response> {
+  const cacheKey = edgeKey("media", key);
+  const cache = cacheStore();
+
+  if (cache && cacheKey) {
+    const hit = await cache.match(cacheKey).catch(() => undefined);
+    if (hit) return hit;
+  }
+
   const object = await env.MEDIA.get(key);
   if (!object) return new Response("Not found", { status: 404 });
 
@@ -136,7 +159,18 @@ export async function serveMedia(env: Env, key: string): Promise<Response> {
   headers.set("etag", object.httpEtag);
   headers.set("cache-control", "public, max-age=31536000, immutable");
   headers.set("access-control-allow-origin", "*");
-  return new Response(object.body, { headers });
+
+  if (!cache || !cacheKey || object.size > EDGE_CACHE_MAX_BYTES) {
+    return new Response(object.body, { headers });
+  }
+
+  // Buffer once, then serve and store from the same bytes — no body reuse games.
+  const body = await object.arrayBuffer();
+  const put = cache.put(cacheKey, new Response(body, { headers })).catch(() => {});
+  if (ctx?.waitUntil) ctx.waitUntil(put);
+  else void put;
+
+  return new Response(body, { headers });
 }
 
 export default media;

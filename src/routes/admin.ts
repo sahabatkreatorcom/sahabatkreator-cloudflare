@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Env, Variables } from "../types";
 import { all, one, run, audit } from "../lib/db";
-import { requireSuperAdmin } from "../lib/auth";
+import { requireSuperAdmin, purgeTenantPublicCache } from "../lib/auth";
 import {
   AiProviderError,
   chatCompletionsUrl,
@@ -349,6 +349,13 @@ admin.patch("/tenants/:id", async (c) => {
   });
 
   const updated = await one<any>(db, `SELECT * FROM tenants WHERE id = ?`, id);
+
+  // Name/status feed the public branding + workspace picker caches.
+  await purgeTenantPublicCache(c.env, {
+    slug: updated.slug,
+    domain: updated.domain ?? null,
+  });
+
   return c.json({
     tenant: {
       id: updated.id,

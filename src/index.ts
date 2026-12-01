@@ -23,6 +23,7 @@ import { duePosts, stuckPosts, publishPost } from "./lib/publisher";
 import { resumeDueRuns, runFollowUps, runBroadcastQueue } from "./lib/flows";
 import { handleQueue } from "./queue";
 import { all } from "./lib/db";
+import { ctxOf } from "./lib/cache";
 
 export { InboxRoom } from "./durable/inbox-room";
 
@@ -53,7 +54,7 @@ app.use("/api/*", async (c, next) =>
 app.get("/m/*", async (c) => {
   const key = c.req.path.replace(/^\/m\//, "");
   if (!key) return c.text("Not found", 404);
-  return serveMedia(c.env, decodeURIComponent(key));
+  return serveMedia(c.env, decodeURIComponent(key), ctxOf(c));
 });
 
 app.get("/health", (c) =>

@@ -3,6 +3,7 @@ import type { Env, Variables } from "../types";
 import { one, run, audit } from "../lib/db";
 import { hashPassword, verifyPassword, newId, randomToken } from "../lib/crypto";
 import { quotaFor, quotaPayload } from "../lib/limits";
+import { CACHE_TTL, cachedJson, ctxOf, edgeKey, workspacesKey } from "../lib/cache";
 import {
   createSession,
   destroySession,
@@ -14,41 +15,67 @@ import {
 
 const auth = new Hono<{ Bindings: Env; Variables: Variables }>();
 
-/** Public: branding for the login page (white-label). */
+/**
+ * Public: branding for the login page (white-label).
+ *
+ * Cached at the edge because every anonymous page load hits it, and it is the
+ * same answer for everyone in the workspace. The cache key follows the way the
+ * caller addressed the workspace, so a custom domain and a `?tenant=` link
+ * never share an entry. Saving settings purges these keys (see settings.ts).
+ */
 auth.get("/branding", async (c) => {
-  const tenant = await resolveTenant(c, null);
-  const slug = c.req.query("tenant");
-  const target = slug
-    ? await one<any>(c.env.DB, `SELECT * FROM tenants WHERE slug = ?`, slug)
-    : tenant;
+  const slugParam = (c.req.query("tenant") ?? "").trim().toLowerCase();
+  const headerSlug = (c.req.header("x-tenant") ?? "").trim().toLowerCase();
+  const host = (c.req.header("host") ?? "").split(":")[0].toLowerCase();
 
-  if (!target) {
-    return c.json({ appName: c.env.APP_NAME, primaryColor: "#6D5EF8", accentColor: "#22D3EE" });
-  }
+  // Key on the identifier that actually drives resolution, mirroring
+  // `resolveTenant`: an explicit slug (`?tenant=` or `x-tenant`, both resolve by
+  // slug) beats Host. Without the header in the key, a client sending
+  // `x-tenant` would receive another workspace's cached branding.
+  const slugKey = slugParam || headerSlug;
+  const cacheKey = slugKey
+    ? edgeKey("branding", "slug", slugKey)
+    : edgeKey("branding", "host", host);
 
-  return c.json({
-    slug: target.slug,
-    name: target.name,
-    logoUrl: target.logo_url,
-    faviconUrl: target.favicon_url,
-    primaryColor: target.primary_color,
-    accentColor: target.accent_color,
-    loginHeadline: target.login_headline,
-    supportEmail: target.support_email,
-    hideBranding: !!target.hide_branding,
-    appName: target.hide_branding ? target.name : c.env.APP_NAME,
-    customCss: target.custom_css,
+  const payload = await cachedJson(cacheKey, CACHE_TTL.branding, ctxOf(c), async () => {
+    const tenant = await resolveTenant(c, null);
+    const target = slugParam
+      ? await one<any>(c.env.DB, `SELECT * FROM tenants WHERE slug = ?`, slugParam)
+      : tenant;
+
+    if (!target) {
+      return { appName: c.env.APP_NAME, primaryColor: "#6D5EF8", accentColor: "#22D3EE" };
+    }
+
+    return {
+      slug: target.slug,
+      name: target.name,
+      logoUrl: target.logo_url,
+      faviconUrl: target.favicon_url,
+      primaryColor: target.primary_color,
+      accentColor: target.accent_color,
+      loginHeadline: target.login_headline,
+      supportEmail: target.support_email,
+      hideBranding: !!target.hide_branding,
+      appName: target.hide_branding ? target.name : c.env.APP_NAME,
+      customCss: target.custom_css,
+    };
   });
+
+  // The browser must revalidate so a branding change shows up on the next load;
+  // the edge copy above is what actually saves the round trip.
+  return c.json(payload, 200, { "cache-control": "no-cache" });
 });
 
 /** Public: list tenants for the workspace picker (slug + name only). */
 auth.get("/workspaces", async (c) => {
-  const rows = await one<{ n: number }>(c.env.DB, `SELECT COUNT(*) AS n FROM tenants`);
-  if (!rows) return c.json({ workspaces: [] });
-  const list = await c.env.DB.prepare(
-    `SELECT slug, name, logo_url FROM tenants WHERE status != 'suspended' ORDER BY name LIMIT 50`,
-  ).all();
-  return c.json({ workspaces: list.results ?? [] });
+  const list = await cachedJson(workspacesKey(), CACHE_TTL.workspaces, ctxOf(c), async () => {
+    const rows = await c.env.DB.prepare(
+      `SELECT slug, name, logo_url FROM tenants WHERE status != 'suspended' ORDER BY name LIMIT 50`,
+    ).all();
+    return rows.results ?? [];
+  });
+  return c.json({ workspaces: list }, 200, { "cache-control": "no-cache" });
 });
 
 auth.post("/login", async (c) => {

@@ -149,6 +149,24 @@ milidetik → Queue → normalisasi ke kontak/percakapan/pesan → broadcast ke 
 **Alur publikasi:** cron 5 menit mencari post jatuh tempo → Queue → `publishPost` → per platform
 `publishToChannel` → status `published` / `partial` / `failed` + hasil per platform.
 
+### Cache
+
+Tidak ada binding KV. Cache memakai **Cache API** (`caches.default`, lihat `src/lib/cache.ts`) —
+per-colo, gratis, tanpa binding dan tanpa izin token tambahan.
+
+| Yang di-cache | TTL | Invalidasi |
+|---|---|---|
+| `/m/*` (media R2) | immutable | tidak perlu — key memakai id upload yang tidak pernah ditulis ulang |
+| `GET /api/auth/branding` | 300 s | purge saat `PATCH /api/settings` atau `PATCH /api/admin/tenants/:id` |
+| `GET /api/auth/workspaces` | 120 s | purge bersama branding |
+
+Media di atas 5 MB (video) sengaja di-stream langsung dari R2 tanpa masuk cache: `cache.put()`
+butuh body ter-buffer, dan menampung 25 MB di memori Worker per colo bukan pertukaran yang sehat.
+
+**Yang sengaja tidak di-cache:** semua endpoint terautentikasi. Cache key-nya harus memuat identitas
+user, dan menyajikan sesi, role, atau kuota yang basi adalah bug korektness — bukan trade-off
+performa. D1 tetap sumber kebenaran untuk apa pun yang bisa diubah user.
+
 ---
 
 ## Struktur proyek
@@ -294,7 +312,8 @@ npx wrangler queues create sahabatkreator-dlq
 Salin `database_id` hasil perintah pertama ke `wrangler.jsonc`.
 
 > Tidak ada binding KV. Cache yang butuh konsistensi kuat memakai D1; KV sengaja dihilangkan
-> supaya token API yang dipakai untuk deploy tidak perlu izin `Workers KV Storage`.
+> supaya token API yang dipakai untuk deploy tidak perlu izin `Workers KV Storage`. Kebutuhan
+> cache publik dilayani Cache API di dalam Worker — lihat bagian **Cache** pada Arsitektur.
 
 ### 2. Migrasi database
 

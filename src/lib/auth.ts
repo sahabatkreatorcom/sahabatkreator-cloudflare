@@ -4,6 +4,7 @@ import type { Env, Role, Tenant, AuthUser, Variables } from "../types";
 import { ROLE_RANK } from "../types";
 import { one, run } from "./db";
 import { randomToken, sha256 } from "./crypto";
+import { brandingKeys, purgeKeys, workspacesKey } from "./cache";
 
 const SESSION_COOKIE = "sk_session";
 const SESSION_DAYS = 14;
@@ -142,6 +143,27 @@ export async function resolveTenant(
 
   // 5. Platform default
   return one<Tenant>(db, `SELECT * FROM tenants WHERE slug = ?`, c.env.DEFAULT_TENANT);
+}
+
+/**
+ * Invalidate every public edge-cache entry that could be showing this tenant.
+ *
+ * Called after a tenant write (settings, operator console). Without it the
+ * login page keeps serving the old logo/colours for up to the cache TTL, which
+ * reads as "the save button did nothing".
+ */
+export async function purgeTenantPublicCache(
+  env: Env,
+  tenant: { slug: string; domain: string | null },
+  hosts: Array<string | null | undefined> = [],
+): Promise<void> {
+  const extraHosts = [...hosts];
+  try {
+    if (env.APP_URL) extraHosts.push(new URL(env.APP_URL).host);
+  } catch {
+    // APP_URL is a plain var; ignore a malformed value rather than fail a save.
+  }
+  await purgeKeys([...brandingKeys(tenant, extraHosts), workspacesKey()]);
 }
 
 async function roleFor(db: D1Database, tenantId: string, userId: string): Promise<Role | null> {
