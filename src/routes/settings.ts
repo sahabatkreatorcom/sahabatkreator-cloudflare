@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env, Variables } from "../types";
 import { all, one, run, audit } from "../lib/db";
 import { requireAuth, requireRole, purgeTenantPublicCache } from "../lib/auth";
-import { newId, randomToken, generateApiKey, sha256 } from "../lib/crypto";
+import { newId, randomToken, generateApiKey, sha256, verifyPassword, hashPassword } from "../lib/crypto";
 import { quotaFor, quotaPayload } from "../lib/limits";
 
 const settings = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -167,6 +167,73 @@ settings.patch("/", requireRole("admin", "owner"), async (c) => {
     { slug: tenant.slug, domain: nextDomain },
     [tenant.domain, c.req.header("host")],
   );
+
+  return c.json({ ok: true });
+});
+
+// ─── Password ───────────────────────────────────────────────────────────────
+//
+// Self-service password change. Deliberately available to every role — a viewer
+// still owns their own credential — and deliberately separate from the tenant
+// settings above, which are admin-only.
+
+const PASSWORD_MIN = 8;
+
+settings.post("/password", async (c) => {
+  const { user, sessionId } = c.get("auth");
+  const body = await c.req
+    .json<{ currentPassword?: string; newPassword?: string }>()
+    .catch(() => ({}) as { currentPassword?: string; newPassword?: string });
+
+  const current = body.currentPassword ?? "";
+  const next = body.newPassword ?? "";
+
+  if (!current || !next) {
+    return c.json({ error: "invalid_input", message: "Password lama dan baru wajib diisi." }, 400);
+  }
+  if (next.length < PASSWORD_MIN) {
+    return c.json(
+      { error: "weak_password", message: `Password baru minimal ${PASSWORD_MIN} karakter.` },
+      400,
+    );
+  }
+  if (next === current) {
+    return c.json(
+      { error: "same_password", message: "Password baru tidak boleh sama dengan yang lama." },
+      400,
+    );
+  }
+
+  const row = await one<{ password_hash: string }>(
+    c.env.DB,
+    `SELECT password_hash FROM users WHERE id = ?`,
+    user.id,
+  );
+  if (!row) return c.json({ error: "not_found" }, 404);
+
+  if (!(await verifyPassword(current, row.password_hash))) {
+    await audit(c.env.DB, {
+      tenantId: c.get("auth").tenant.id,
+      userId: user.id,
+      action: "password.change_failed",
+      ip: c.req.header("cf-connecting-ip"),
+    });
+    return c.json({ error: "invalid_current_password", message: "Password lama tidak sesuai." }, 400);
+  }
+
+  await run(c.env.DB, `UPDATE users SET password_hash = ? WHERE id = ?`, await hashPassword(next), user.id);
+
+  // A password change means "assume the old credential leaked": drop every other
+  // session but keep the one that performed the change, so the user is not
+  // logged out of the tab they are standing in.
+  await run(c.env.DB, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, user.id, sessionId);
+
+  await audit(c.env.DB, {
+    tenantId: c.get("auth").tenant.id,
+    userId: user.id,
+    action: "password.changed",
+    ip: c.req.header("cf-connecting-ip"),
+  });
 
   return c.json({ ok: true });
 });

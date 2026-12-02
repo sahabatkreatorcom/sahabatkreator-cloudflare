@@ -12,4 +12,7 @@ Thumbs.db
 
 # Ad-hoc Playwright verification scripts and screenshots
 tmp/
+
+# D1 exports (npm run db:export) — real data, never commit
+backups/
 .workbuddy-ai/

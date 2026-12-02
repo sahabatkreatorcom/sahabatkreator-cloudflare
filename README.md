@@ -227,17 +227,27 @@ sahabatkreator/
 │   │   ├── offline.html         # halaman fallback saat jaringan putus
 │   │   └── icon-*.png           # ikon any + maskable, apple-touch-icon
 │   └── styles.css               # token desain, tema per tenant
-├── migrations/
+├── migrations/                  # SKEMA saja — tanpa data demo
 │   ├── 0001_init.sql            # skema lengkap
-│   ├── 0002_seed.sql            # data demo
-│   ├── 0003_flows.sql           # tabel flow + contoh flow "Welcome & qualify"
-│   ├── 0004_flow_triggers.sql   # indeks run + contoh flow follow-up
-│   ├── 0005_saved_replies.sql   # tabel snippet + 5 contoh
-│   ├── 0006_broadcast.sql       # antrean enrollment + contoh flow broadcast
+│   ├── 0003_flows.sql           # tabel flow
+│   ├── 0004_flow_triggers.sql   # indeks run + trigger step
+│   ├── 0005_saved_replies.sql   # tabel snippet
+│   ├── 0006_broadcast.sql       # antrean enrollment
 │   ├── 0007_plans_admin.sql     # tabel plans (sumber limit) + indeks console
 │   ├── 0008_bridge_channels.sql # kolom is_bridge + tabel bridge_pending
 │   ├── 0009_ai_provider.sql     # tabel ai_provider_settings (transport AI)
-│   └── 0010_message_indexes.sql # index (tenant_id, created_at) untuk dashboard/inbox
+│   ├── 0010_message_indexes.sql # index (tenant_id, created_at) untuk dashboard/inbox
+│   └── 0011_audit_indexes.sql   # index audit_log untuk throttle login
+├── seeds/
+│   └── 0001_demo.sql            # data demo: tenant, user, flow, snippet
+├── scripts/
+│   ├── db-export.mjs            # backup D1 bertimestamp (npm run db:export)
+│   └── revoke-demo-admin.sql    # cabut hak super admin akun demo
+├── test/                        # vitest di runtime workerd
+│   ├── tenant-isolation.test.ts # batas antar-tenant
+│   ├── auth-hardening.test.ts   # ganti password + throttle login
+│   └── quota.test.ts            # limit paket + helper paginasi
+├── .github/workflows/           # ci.yml (verify) + deploy.yml (manual)
 └── wrangler.jsonc
 ```
 
@@ -262,12 +272,17 @@ npm run dev        # vite (5173) + wrangler dev (8787)
 
 Buka <http://127.0.0.1:8787>.
 
-Akun demo:
+Akun demo (hanya dari `seeds/0001_demo.sql`, untuk database lokal):
 
 | Peran | Email | Password |
 |---|---|---|
 | Owner | `owner@sahabatkreator.com` | `sahabat123` |
 | Agent | `agent@sahabatkreator.com` | `agent123` |
+
+> **Jangan jalankan `db:seed:remote` di production.** Seed membuat akun dengan password yang
+> tertulis di repo ini, dan `usr_owner` punya `is_super_admin = 1`. Kalau seed pernah masuk ke
+> database nyata, jalankan `npm run db:revoke-demo:remote` lalu ganti password akun tersebut dari
+> **Settings → Keamanan** (atau hapus akunnya).
 
 > **Catatan:** Workers AI tidak tersedia di `wrangler dev --local`. Agen otomatis jatuh ke mode
 > retrieval (menjawab dari knowledge base tanpa model). Untuk menguji model sungguhan, jalankan
@@ -316,9 +331,14 @@ jadi bundle harus ada sebelum test dijalankan.
 | Custom domain | `sahabatkreator.my.id` | apex, DNS + sertifikat dikelola Cloudflare |
 
 Secrets `ENCRYPTION_KEY`, `SESSION_SECRET`, `BRIDGE_API_KEY`, dan
-`OPENAI_COMPATIBLE_API_KEY` sudah terpasang. Migrasi `0001`–`0009` + seed demo sudah dijalankan,
-jadi akun demo di bawah langsung bisa dipakai di production. Provider AI aktif saat ini adalah
-OpenRouter dengan model `meta-llama/llama-3.3-70b-instruct`; fallback Workers AI tetap aktif.
+`OPENAI_COMPATIBLE_API_KEY` sudah terpasang. Migrasi `0001`–`0009` sudah dijalankan. Provider AI
+aktif saat ini adalah OpenRouter dengan model `meta-llama/llama-3.3-70b-instruct`; fallback Workers
+AI tetap aktif.
+
+> **Tindakan yang masih terbuka:** seed demo pernah dijalankan ke production, jadi akun
+> `owner@sahabatkreator.com` dengan password `sahabat123` kemungkinan masih aktif sebagai
+> **super admin**. Buat akun operator sendiri, jalankan `npm run db:revoke-demo:remote`, lalu ganti
+> atau hapus akun demo. Tombol "masuk cepat demo" di halaman login sudah dihapus.
 
 Versi terakhir yang terpasang memuat **flow builder**, **enam jenis pemicu flow**,
 **broadcast bertahap**, **gerbang persetujuan**, **insight per node**, **balasan tersimpan**,
@@ -353,8 +373,11 @@ Salin `database_id` hasil perintah pertama ke `wrangler.jsonc`.
 
 ```bash
 npm run db:remote
-npm run db:seed:remote     # opsional: data demo
 ```
+
+> **Jangan** menjalankan `npm run db:seed:remote` di production. Perintah itu memasang tenant demo,
+> akun dengan password yang tertulis di repo, dan `is_super_admin = 1` untuk `usr_owner`. Seed hanya
+> untuk database lokal.
 
 ### 3. Secrets
 
@@ -457,6 +480,51 @@ ganti `pattern` dan `APP_URL`, lalu `npm run deploy` lagi. Subdomain tambahan (m
 `DAILY_CRON` di `src/index.ts`. Sebelumnya cabang housekeeping memakai fallback
 `|| event.cron === "*/5 * * * *"` sehingga kondisinya selalu benar dan housekeeping berjalan
 setiap 5 menit, bukan sekali sehari.
+
+### 8. Backup & restore
+
+```bash
+npm run db:export      # menulis backups/sahabatkreator-YYYY-MM-DD_HH-MM-SS.sql
+```
+
+Export berisi data pelanggan asli: folder `backups/` sudah di-gitignore, jangan pernah di-commit.
+
+**Restore** (hati-hati — ini menimpa data berjalan):
+
+```bash
+# 1. pastikan tidak ada deploy/cron yang menulis saat restore
+npx wrangler d1 execute sahabatkreator --remote --file=backups/<file>.sql
+```
+
+Sebelum restore, cek dulu isi file (harus ada `CREATE TABLE` dan `INSERT`), dan pertimbangkan
+Time Travel kalau masalahnya baru terjadi:
+
+```bash
+npx wrangler d1 time-travel info sahabatkreator
+npx wrangler d1 time-travel restore sahabatkreator --timestamp=<unix-ts>
+```
+
+Time Travel menyimpan riwayat terbatas (30 hari pada paket berbayar), jadi ia penyelamat untuk
+salah hapus yang baru terjadi — bukan pengganti backup terjadwal.
+
+### 9. Migrasi: skema vs data
+
+`migrations/` **hanya berisi skema**. Data demo ada di `seeds/`, dan dipisahkan dengan sengaja:
+`wrangler d1 migrations apply` menerapkan seluruh isi `migrations/`, jadi kalau seed berada di sana
+akun demo ikut masuk ke environment mana pun yang dimigrasi.
+
+Kalau ingin pindah dari `d1 execute --file` ke pelacakan migrasi otomatis:
+
+```bash
+# 1. baseline: tandai migrasi yang SUDAH diterapkan pada database yang sudah ada
+npx wrangler d1 execute sahabatkreator --remote --command \
+  "CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)"
+# 2. daftarkan setiap file yang sudah jalan, lalu apply sisanya
+npx wrangler d1 migrations apply sahabatkreator --remote
+```
+
+Langkah 1 penting: tanpa baseline, `apply` akan mencoba menjalankan `0001` lagi pada database yang
+tabelnya sudah ada.
 
 ---
 
@@ -885,6 +953,11 @@ curl -X POST https://sahabatkreator.my.id/api/v1/posts \
 ## Keamanan
 
 - Password: PBKDF2-SHA256, 100.000 iterasi, salt acak per user
+- Ganti password mandiri (`POST /api/settings/password`): wajib password lama, minimal 8 karakter,
+  dan **mencabut semua sesi lain** — sesi yang dipakai mengganti tetap hidup
+- Throttle login: 5 kegagalan per email atau 20 per IP dalam 15 menit → `429` + `Retry-After`.
+  Dihitung dari `audit_log` (`action = 'login.failed'`), dicek sebelum hashing supaya percobaan
+  berulang tidak membakar CPU
 - Sesi: cookie `HttpOnly` + `SameSite=Lax`, token di-hash SHA-256 di database
 - Token OAuth platform: AES-GCM dengan `ENCRYPTION_KEY`
 - Webhook: HMAC-SHA256 diverifikasi **sebelum** parsing, perbandingan constant-time

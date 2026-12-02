@@ -6,4 +6,5 @@ import { applyD1Migrations, env } from "cloudflare:test";
 // without leaking into each other.
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+  await applyD1Migrations(env.DB, env.TEST_SEED);
 });

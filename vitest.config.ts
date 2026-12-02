@@ -12,7 +12,13 @@ import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
  * semicolons inside BEGIN…END).
  */
 export default defineConfig(async () => {
-  const migrations = await readD1Migrations("./migrations");
+  // Schema and demo fixtures are read separately: `seeds/` is deliberately not
+  // part of `migrations/` so `wrangler d1 migrations apply` can never push demo
+  // accounts into a real environment.
+  const [migrations, seed] = await Promise.all([
+    readD1Migrations("./migrations"),
+    readD1Migrations("./seeds"),
+  ]);
 
   return {
     plugins: [
@@ -20,7 +26,7 @@ export default defineConfig(async () => {
         wrangler: { configPath: "./wrangler.jsonc" },
         // Never reach for real Cloudflare resources from a test run.
         remoteBindings: false,
-        miniflare: { bindings: { TEST_MIGRATIONS: migrations } },
+        miniflare: { bindings: { TEST_MIGRATIONS: migrations, TEST_SEED: seed } },
       }),
     ],
     test: {

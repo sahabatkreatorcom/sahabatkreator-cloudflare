@@ -60,6 +60,11 @@ const PATHS: Record<string, string> = {
   zoomOut: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16M21 21l-4.3-4.3M8 11h6",
   globe2: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M2 12h20",
   chart: "M3 3v18h18M7 15l4-5 3 3 5-7",
+  // Single-path versions of the usual eye/eye-off pair, so they fit the
+  // one-`d`-per-icon registry above.
+  eye: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6",
+  eyeOff:
+    "M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24M1 1l22 22",
 };
 
 export function Icon({

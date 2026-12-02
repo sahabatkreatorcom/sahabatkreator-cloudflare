@@ -338,3 +338,112 @@ INSERT OR REPLACE INTO ai_runs (id, tenant_id, conversation_id, agent_id, model,
 DELETE FROM knowledge_fts;
 INSERT INTO knowledge_fts (title, content, knowledge_id, tenant_id)
 SELECT title, content, id, tenant_id FROM knowledge;
+
+-- ─── Demo content ─────────────────────────────────────────────────────────────
+-- Moved out of migrations/: schema migrations must stay data-free so that
+-- `wrangler d1 migrations apply` never inserts demo rows into a real database.
+
+-- Flow builder demo
+INSERT OR IGNORE INTO flows
+  (id, tenant_id, name, description, status, trigger_type, trigger_config, graph, runs_count, last_run_at, created_at, updated_at)
+VALUES (
+  'fl_welcome',
+  'tnt_sahabat',
+  'Welcome & qualify',
+  'Greets new DMs, tags the contact, and hands hot leads to a human.',
+  'active',
+  'inbound_message',
+  '{"platforms":["instagram","whatsapp"]}',
+  '{"nodes":[
+     {"id":"n1","type":"sk","position":{"x":40,"y":120},"data":{"kind":"trigger","label":"New message","config":{"triggerType":"inbound_message"}}},
+     {"id":"n2","type":"sk","position":{"x":270,"y":120},"data":{"kind":"message","label":"Send greeting","config":{"text":"Halo! Terima kasih sudah menghubungi SahabatKreator. Ada yang bisa kami bantu?"}}},
+     {"id":"n3","type":"sk","position":{"x":500,"y":120},"data":{"kind":"condition","label":"Mentions price?","config":{"field":"message","operator":"contains","value":"harga"}}},
+     {"id":"n4","type":"sk","position":{"x":730,"y":40},"data":{"kind":"message","label":"Send price list","config":{"text":"Paket kami: Starter Rp1.500.000, Growth Rp2.400.000, Premium Rp2.400.000 (promo Desember Rp1.920.000)."}}},
+     {"id":"n5","type":"sk","position":{"x":730,"y":210},"data":{"kind":"tag","label":"Tag: inquiry","config":{"tags":["inquiry"]}}},
+     {"id":"n6","type":"sk","position":{"x":960,"y":120},"data":{"kind":"end","label":"End","config":{}}}
+   ],
+   "edges":[
+     {"id":"e1","source":"n1","target":"n2"},
+     {"id":"e2","source":"n2","target":"n3"},
+     {"id":"e3","source":"n3","target":"n4","sourceHandle":"yes","label":"yes"},
+     {"id":"e4","source":"n3","target":"n5","sourceHandle":"no","label":"no"},
+     {"id":"e5","source":"n4","target":"n6"},
+     {"id":"e6","source":"n5","target":"n6"}
+   ]}',
+  12,
+  datetime('now','-2 hours'),
+  datetime('now','-20 days'),
+  datetime('now','-1 day')
+);
+
+-- Follow-up demo flow
+INSERT OR IGNORE INTO flows
+  (id, tenant_id, name, description, status, trigger_type, trigger_config, graph, created_by)
+VALUES (
+  'fl_followup',
+  'tnt_sahabat',
+  'Follow-up if no reply',
+  'Nudge the contact when nobody answers for 24 hours.',
+  'draft',
+  'no_reply_timeout',
+  '{"hours":24}',
+  '{"nodes":[
+     {"id":"f1","type":"sk","position":{"x":60,"y":200},"data":{"kind":"trigger","label":"No reply for 24h","config":{"triggerType":"no_reply_timeout","hours":24}}},
+     {"id":"f2","type":"sk","position":{"x":330,"y":200},"data":{"kind":"condition","label":"Already a customer?","config":{"field":"stage","operator":"equals","value":"customer"}}},
+     {"id":"f3","type":"sk","position":{"x":620,"y":120},"data":{"kind":"message","label":"Check in","config":{"text":"Halo, masih ada yang bisa kami bantu? Kami siap membantu kapan pun."}}},
+     {"id":"f4","type":"sk","position":{"x":620,"y":320},"data":{"kind":"assign","label":"Assign agent","config":{}}},
+     {"id":"f5","type":"sk","position":{"x":910,"y":200},"data":{"kind":"end","label":"End","config":{}}}
+   ],
+   "edges":[
+     {"id":"fe1","source":"f1","target":"f2"},
+     {"id":"fe2","source":"f2","target":"f3","sourceHandle":"no"},
+     {"id":"fe3","source":"f2","target":"f4","sourceHandle":"yes"},
+     {"id":"fe4","source":"f3","target":"f5"},
+     {"id":"fe5","source":"f4","target":"f5"}
+   ]}',
+  'usr_owner'
+);
+
+-- Saved replies demo
+INSERT OR IGNORE INTO saved_replies (id, tenant_id, title, body, shortcut, tags, use_count, created_by)
+VALUES
+  ('sr_harga', 'tnt_sahabat', 'Price list',
+   'Halo! Paket kami: Starter Rp1.500.000, Growth Rp2.400.000, Premium Rp2.400.000. Promo Desember Premium jadi Rp1.920.000. Mau saya kirimkan detail per paket?',
+   'harga', '["sales","pricing"]', 24, 'usr_owner'),
+  ('sr_jam', 'tnt_sahabat', 'Opening hours',
+   'Kami online Senin–Jumat 09.00–18.00 WIB, Sabtu 09.00–13.00. Di luar jam itu pesan Anda tetap kami balas pagi berikutnya.',
+   'jam', '["info"]', 18, 'usr_owner'),
+  ('sr_demo', 'tnt_sahabat', 'Book a demo',
+   'Boleh saya jadwalkan demo 20 menit? Pilih waktunya di sini: https://sahabatkreator.my.id/demo — saya kirimkan link meeting setelah Anda pilih.',
+   'demo', '["sales"]', 12, 'usr_agent'),
+  ('sr_terima', 'tnt_sahabat', 'Thanks + next step',
+   'Terima kasih sudah menghubungi SahabatKreator! Supaya lebih cepat, boleh info nama brand dan channel yang mau dihubungkan?',
+   'halo', '["greeting"]', 31, 'usr_owner'),
+  ('sr_refund', 'tnt_sahabat', 'Refund policy',
+   'Untuk pembatalan: refund penuh bila dilakukan maksimal 7 hari setelah pembayaran, 50% sampai hari ke-14. Setelah itu langganan tetap aktif sampai akhir periode.',
+   'refund', '["policy","billing"]', 6, 'usr_owner');
+
+-- Broadcast demo flow
+INSERT OR IGNORE INTO flows
+  (id, tenant_id, name, description, status, trigger_type, trigger_config, graph, created_by)
+VALUES (
+  'fl_broadcast',
+  'tnt_sahabat',
+  'December promo blast',
+  'Kirim pengumuman promo ke kontak terpilih.',
+  'draft',
+  'broadcast',
+  '{"throttlePerMinute":10}',
+  '{"nodes":[
+     {"id":"b1","type":"sk","position":{"x":60,"y":180},"data":{"kind":"trigger","label":"Broadcast","config":{"triggerType":"broadcast"}}},
+     {"id":"b2","type":"sk","position":{"x":330,"y":180},"data":{"kind":"message","label":"Promo message","config":{"text":"Halo! Promo Desember: Premium Rp1.920.000 (hemat 20%) sampai 31 Desember. Balas PROMO kalau mau dibantu aktivasi."}}},
+     {"id":"b3","type":"sk","position":{"x":620,"y":180},"data":{"kind":"tag","label":"Tag: promo-dec","config":{"tags":["promo-dec"]}}},
+     {"id":"b4","type":"sk","position":{"x":900,"y":180},"data":{"kind":"end","label":"End","config":{}}}
+   ],
+   "edges":[
+     {"id":"be1","source":"b1","target":"b2"},
+     {"id":"be2","source":"b2","target":"b3"},
+     {"id":"be3","source":"b3","target":"b4"}
+   ]}',
+  'usr_owner'
+);

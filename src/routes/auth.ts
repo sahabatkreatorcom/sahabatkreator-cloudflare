@@ -3,6 +3,7 @@ import type { Env, Variables } from "../types";
 import { one, run, audit } from "../lib/db";
 import { hashPassword, verifyPassword, newId, randomToken } from "../lib/crypto";
 import { quotaFor, quotaPayload } from "../lib/limits";
+import { loginThrottle } from "../lib/throttle";
 import { CACHE_TTL, cachedJson, ctxOf, edgeKey, workspacesKey } from "../lib/cache";
 import {
   createSession,
@@ -85,6 +86,22 @@ auth.post("/login", async (c) => {
 
   if (!email || !password) {
     return c.json({ error: "invalid_input", message: "Email dan password wajib diisi." }, 400);
+  }
+
+  // Checked before any password work: PBKDF2 is the expensive part, and an
+  // attacker should not get to spend our CPU budget after the fifth failure.
+  const throttle = await loginThrottle(c.env, email, c.req.header("cf-connecting-ip") ?? null);
+  if (throttle.blocked) {
+    return c.json(
+      {
+        error: "too_many_attempts",
+        message: `Terlalu banyak percobaan masuk. Coba lagi dalam ${Math.ceil(
+          throttle.retryAfterSeconds / 60,
+        )} menit.`,
+      },
+      429,
+      { "retry-after": String(throttle.retryAfterSeconds) },
+    );
   }
 
   const user = await one<any>(

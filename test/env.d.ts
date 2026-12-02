@@ -12,6 +12,8 @@ declare global {
     interface Env extends WorkerEnv {
       /** Injected by vitest.config.ts via `miniflare.bindings`. */
       TEST_MIGRATIONS: D1Migration[];
+      /** Demo fixtures from `seeds/`, applied after the schema. */
+      TEST_SEED: D1Migration[];
     }
   }
 }

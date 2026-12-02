@@ -5,6 +5,7 @@ import { Avatar, Badge, Field, Icon, Modal, Spinner, Toggle, useToast } from "..
 import { formatDateTime } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import LanguageSwitch from "../components/LanguageSwitch";
+import PasswordInput from "../components/PasswordInput";
 
 export default function Settings() {
   const { t } = useI18n();
@@ -13,12 +14,14 @@ export default function Settings() {
   const [data, setData] = useState<any>(null);
   const [form, setForm] = useState<any>(null);
   const [saving, setSaving] = useState(false);
-  const [tab, setTab] = useState<"brand" | "team" | "api" | "plan">("brand");
+  const [tab, setTab] = useState<"brand" | "team" | "api" | "plan" | "security">("brand");
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invite, setInvite] = useState({ email: "", role: "agent" });
   const [inviteResult, setInviteResult] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("");
   const [newKey, setNewKey] = useState<string | null>(null);
+  const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
+  const [pwSaving, setPwSaving] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -44,6 +47,33 @@ export default function Settings() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const changePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pw.next.length < 8) {
+      toast.push(t("settings.passwordTooShort"), "error");
+      return;
+    }
+    if (pw.next !== pw.confirm) {
+      toast.push(t("settings.passwordMismatch"), "error");
+      return;
+    }
+    if (pw.next === pw.current) {
+      toast.push(t("settings.passwordSame"), "error");
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await apiPost("/api/settings/password", { currentPassword: pw.current, newPassword: pw.next });
+      // The server drops every other session; this tab stays signed in.
+      setPw({ current: "", next: "", confirm: "" });
+      toast.push(t("settings.passwordUpdated"), "success");
+    } catch (err: any) {
+      toast.push(err.message, "error");
+    } finally {
+      setPwSaving(false);
+    }
+  };
 
   const saveBrand = async () => {
     setSaving(true);
@@ -113,6 +143,7 @@ export default function Settings() {
             { k: "team", l: t("settings.tab.team") },
             { k: "api", l: "API" },
             { k: "plan", l: t("settings.tab.plan") },
+            { k: "security", l: t("settings.tab.security") },
           ].map((item) => (
             <button key={item.k} className={tab === item.k ? "active" : ""} onClick={() => setTab(item.k as any)}>
               {item.l}
@@ -319,6 +350,58 @@ export default function Settings() {
             </div>
           </div>
         </div>
+      )}
+
+      {tab === "security" && (
+        <form className="card card-pad col" style={{ gap: 14, maxWidth: 520 }} onSubmit={changePassword}>
+          <div>
+            <div className="card-title" style={{ marginBottom: 3 }}>
+              {t("settings.securityTitle")}
+            </div>
+            <div className="tiny muted">{t("settings.securitySub")}</div>
+          </div>
+
+          <Field label={t("settings.currentPassword")}>
+            <PasswordInput
+              value={pw.current}
+              onChange={(v) => setPw((p) => ({ ...p, current: v }))}
+              placeholder={t("settings.currentPasswordPlaceholder")}
+              autoComplete="current-password"
+              required
+            />
+          </Field>
+
+          <Field label={t("settings.newPassword")} hint={t("settings.passwordHint")}>
+            <PasswordInput
+              value={pw.next}
+              onChange={(v) => setPw((p) => ({ ...p, next: v }))}
+              placeholder={t("auth.passwordPlaceholder")}
+              autoComplete="new-password"
+              required
+            />
+          </Field>
+
+          <Field label={t("settings.confirmPassword")}>
+            <PasswordInput
+              value={pw.confirm}
+              onChange={(v) => setPw((p) => ({ ...p, confirm: v }))}
+              placeholder={t("auth.passwordPlaceholder")}
+              autoComplete="new-password"
+              required
+            />
+          </Field>
+
+          <div className="row" style={{ gap: 10 }}>
+            <button
+              className="btn btn-primary"
+              type="submit"
+              disabled={pwSaving || !pw.current || !pw.next || !pw.confirm}
+            >
+              {pwSaving ? <div className="spinner" /> : <Icon name="shield" size={14} />}{" "}
+              {t("settings.updatePassword")}
+            </button>
+          </div>
+        </form>
       )}
 
       {tab === "team" && (

@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import { api, ApiError } from "../api";
-import { Icon, useToast } from "../ui";
+import { Icon } from "../ui";
 import { useI18n } from "../lib/i18n";
 import LanguageSwitch from "../components/LanguageSwitch";
+import PasswordInput from "../components/PasswordInput";
 import type { Branding } from "../App";
 
 export default function Login({ branding, onDone }: { branding: Branding; onDone: () => void }) {
@@ -14,7 +15,6 @@ export default function Login({ branding, onDone }: { branding: Branding; onDone
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const toast = useToast();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,22 +29,6 @@ export default function Login({ branding, onDone }: { branding: Branding; onDone
       onDone();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t("auth.connectionError"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const useDemo = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api("/api/auth/login", {
-        body: { email: "owner@sahabatkreator.com", password: "sahabat123" },
-      });
-      toast.push(t("auth.demoToast"), "success");
-      onDone();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : t("auth.demoFailed"));
     } finally {
       setBusy(false);
     }
@@ -156,11 +140,9 @@ export default function Login({ branding, onDone }: { branding: Branding; onDone
 
           <div className="field">
             <label>{t("auth.password")}</label>
-            <input
-              className="input"
-              type="password"
+            <PasswordInput
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={setPassword}
               placeholder={t("auth.passwordPlaceholder")}
               autoComplete={mode === "login" ? "current-password" : "new-password"}
               required
@@ -205,23 +187,6 @@ export default function Login({ branding, onDone }: { branding: Branding; onDone
             )}
           </div>
 
-          {mode === "login" && (
-            <div
-              className="card card-pad"
-              style={{ background: "var(--bg-elev)", display: "flex", flexDirection: "column", gap: 8 }}
-            >
-              <div className="row between">
-                <div className="tiny muted">{t("auth.demoAccount")}</div>
-                <span className="badge gray">{t("auth.demoReady")}</span>
-              </div>
-              <div className="small dim">
-                owner@sahabatkreator.com · <span className="mono">sahabat123</span>
-              </div>
-              <button type="button" className="btn btn-sm" onClick={useDemo} disabled={busy}>
-                <Icon name="bolt" size={13} /> {t("auth.quickDemo")}
-              </button>
-            </div>
-          )}
         </form>
       </div>
     </div>
