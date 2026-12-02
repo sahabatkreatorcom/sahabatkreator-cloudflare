@@ -582,8 +582,10 @@ yang jelas. Itu satu-satunya jawaban yang berbeda menurut konfigurasi server, da
 itu sama untuk semua alamat, jadi tidak bisa dipakai menebak email mana yang terdaftar.
 
 **Alerting — Telegram.** Isi bot token dan chat ID (angka, negatif untuk grup, atau `@namakanal`).
-Yang dikirim: error tak tertangani di `app.onError` dan job antrean yang gagal. Dua pengaman supaya
-chat tidak dibanjiri saat outage:
+Yang dikirim: error tak tertangani di `app.onError`, job antrean yang gagal, dan kegagalan di dalam
+cron (`resume flow`, `follow-up`, `antrean broadcast`, atau crash cron itu sendiri). Langkah cron
+yang dibungkus `try/catch` tetap melapor — kalau hanya `console.error`, kegagalannya tidak pernah
+terlihat oleh siapa pun. Dua pengaman supaya chat tidak dibanjiri saat outage:
 
 1. **Dedupe** — tanda tangan error yang sama dilaporkan maksimal sekali per 10 menit.
 2. **Batas laju** — maksimal 20 pesan per 5 menit, apa pun isinya.
@@ -732,7 +734,7 @@ Flow disimpan sebagai graf JSON yang kompatibel dengan reactflow:
     { "id": "n1", "type": "flowNode", "position": { "x": 60, "y": 200 },
       "data": { "kind": "trigger", "config": { "platforms": ["instagram", "whatsapp"] } } },
     { "id": "n3", "type": "flowNode", "position": { "x": 500, "y": 200 },
-      "data": { "kind": "condition", "config": { "field": "text", "op": "contains", "value": "harga" } } }
+      "data": { "kind": "condition", "config": { "field": "message", "operator": "contains", "value": "harga" } } }
   ],
   "edges": [
     { "id": "e1", "source": "n1", "target": "n2" },
@@ -768,6 +770,15 @@ Endpoint (`/api/flows`, semua terautentikasi dan ter-scope tenant):
 
 Eksekusi berjalan di consumer Queue **sebelum** auto-reply AI. Kalau sebuah flow menangani
 pesan (`handled: true`), auto-reply AI dilewati sehingga pelanggan tidak menerima dua balasan.
+
+`handled` berarti **"pelanggan sudah dibalas"**, bukan "ada flow yang jalan": nilainya baru `true`
+kalau sebuah node `message` atau `ai_reply` benar-benar tereksekusi. Flow yang hanya menandai
+kontak, memindahkan deal, atau menugaskan agen tidak mematikan balasan AI — dulu tidak begitu, dan
+akibatnya pelanggan yang memicu flow keyword bisa tidak dibalas siapa pun.
+
+`src/lib/flows/` dipecah per tanggung jawab (lihat struktur proyek) dan punya test sendiri di
+`test/flows-engine.test.ts`: percabangan `yes`/`no`, penggabungan tag tanpa duplikat, run yang
+parkir di `delay` lalu dilanjutkan cron, gerbang `approval`, dan isolasi tenant.
 
 ### Pemicu
 

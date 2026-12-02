@@ -24,7 +24,7 @@ import { resumeDueRuns, runFollowUps, runBroadcastQueue } from "./lib/flows";
 import { handleQueue } from "./queue";
 import { all } from "./lib/db";
 import { ctxOf } from "./lib/cache";
-import { alertError } from "./lib/alert";
+import { alert, alertError } from "./lib/alert";
 
 export { InboxRoom } from "./durable/inbox-room";
 
@@ -131,8 +131,35 @@ app.onError((err, c) => {
  */
 const DAILY_CRON = "0 3 * * *";
 
+/**
+ * Wraps the cron body so a crash inside housekeeping is reported instead of
+ * disappearing into the Workers log, which nobody watches. The error is re-thrown
+ * afterwards so the platform still records the failed invocation.
+ */
 async function scheduled(event: ScheduledController, env: Env): Promise<void> {
+  try {
+    await runScheduled(event, env);
+  } catch (err) {
+    console.error("cron_failed", event.cron, (err as Error).message);
+    await alertError(env, err, { path: `cron:${event.cron}` });
+    throw err;
+  }
+}
+
+async function runScheduled(event: ScheduledController, env: Env): Promise<void> {
   const jobs: Promise<unknown>[] = [];
+
+  // Steps below are individually guarded: one broken flow must not stop posts
+  // from publishing. A guard that only logs would hide the failure, so each one
+  // also queues an alert — deduped inside `alert()`.
+  const warn = (title: string, err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    jobs.push(
+      alert(env, { level: "warn", title, detail: message, path: `cron:${event.cron}` }).catch(
+        () => false,
+      ),
+    );
+  };
 
   // 1. Publish everything that is due.
   const due = await duePosts(env, 25);
@@ -152,6 +179,7 @@ async function scheduled(event: ScheduledController, env: Env): Promise<void> {
     await resumeDueRuns(env, 20);
   } catch (err) {
     console.error("flow_resume_failed", (err as Error).message);
+    warn("Cron: resume flow gagal", err);
   }
 
   // 2b. Start `no_reply_timeout` follow-ups on conversations that went quiet.
@@ -160,6 +188,7 @@ async function scheduled(event: ScheduledController, env: Env): Promise<void> {
     if (nudged) console.log("flow_followups_started", nudged);
   } catch (err) {
     console.error("flow_followup_failed", (err as Error).message);
+    warn("Cron: follow-up flow gagal", err);
   }
 
   // 2c. Drain the broadcast queue in batches so a big send stays under the
@@ -169,6 +198,7 @@ async function scheduled(event: ScheduledController, env: Env): Promise<void> {
     if (sent) console.log("flow_broadcast_sent", sent);
   } catch (err) {
     console.error("flow_broadcast_failed", (err as Error).message);
+    warn("Cron: antrean broadcast gagal", err);
   }
 
   // 3. Recover posts stuck mid-publish (worker crash / timeout).

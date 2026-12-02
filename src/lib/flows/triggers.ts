@@ -118,7 +118,23 @@ export async function runFlowsForMessage(
       });
       const outcome = await advanceRun(env, runId);
       started.push({ flowId: flow.id, runId });
-      if (outcome !== "failed") handled = true;
+
+      // `handled` means "the customer already got an answer", not "a flow ran".
+      // A flow that only tags the contact or opens a deal must not suppress the
+      // generic AI reply — otherwise the customer asks something, a flow matches,
+      // and nobody ever answers them.
+      //
+      // A run parked on a delay has not answered yet; the AI may reply now and
+      // the flow follows up later, which is the intended behaviour.
+      if (outcome !== "failed") {
+        const sent = await one<{ c: number }>(
+          env.DB,
+          `SELECT COUNT(*) AS c FROM flow_steps
+           WHERE run_id = ? AND status = 'ok' AND node_type IN ('message', 'ai_reply')`,
+          runId,
+        );
+        if ((sent?.c ?? 0) > 0) handled = true;
+      }
     } catch (err) {
       console.error("flow_start_failed", flow.id, (err as Error).message);
     }
