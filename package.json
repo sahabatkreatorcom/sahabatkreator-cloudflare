@@ -33,6 +33,7 @@
     "dev:web": "vite",
     "test": "vitest run",
     "test:watch": "vitest",
+    "user:password": "node scripts/set-password.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

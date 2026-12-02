@@ -335,10 +335,22 @@ Secrets `ENCRYPTION_KEY`, `SESSION_SECRET`, `BRIDGE_API_KEY`, dan
 aktif saat ini adalah OpenRouter dengan model `meta-llama/llama-3.3-70b-instruct`; fallback Workers
 AI tetap aktif.
 
-> **Tindakan yang masih terbuka:** seed demo pernah dijalankan ke production, jadi akun
-> `owner@sahabatkreator.com` dengan password `sahabat123` kemungkinan masih aktif sebagai
-> **super admin**. Buat akun operator sendiri, jalankan `npm run db:revoke-demo:remote`, lalu ganti
-> atau hapus akun demo. Tombol "masuk cepat demo" di halaman login sudah dihapus.
+> **Remediasi akun demo (dijalankan 2026-12-02).** Seed demo pernah masuk ke production, sehingga
+> `owner@sahabatkreator.com` masih memakai password `sahabat123` sebagai **super admin**, sementara
+> `agent@sahabatkreator.com` dan `bagas@sahabatkreator.com` (`bagas` adalah *admin* di tenant
+> `sahabatkreator`) masih memakai `agent123`. Ketiga password sudah dirotasi ke nilai acak dan sesi
+> kedua akun staf dicabut; `sahabat123` dan `agent123` sekarang ditolak dengan `401`. Sesi `owner@`
+> sengaja **tidak** dicabut agar tidak ter-logout — setelah masuk, ganti lagi lewat
+> **Settings → Keamanan**. Rotasi akun lain dengan:
+>
+> ```bash
+> npm run user:password -- <email> --remote [--revoke-sessions] [--password '<pw>']
+> ```
+>
+> Tanpa `--password`, perintah itu membuat password acak 20 karakter, menulis hash PBKDF2 yang
+> identik dengan `src/lib/crypto.ts`, lalu memverifikasi hasilnya dengan membaca ulang baris di D1.
+> Aplikasi belum punya alur "lupa password" (belum ada pengiriman email), jadi ini satu-satunya
+> jalur pemulihan akun.
 
 Versi terakhir yang terpasang memuat **flow builder**, **enam jenis pemicu flow**,
 **broadcast bertahap**, **gerbang persetujuan**, **insight per node**, **balasan tersimpan**,
@@ -351,6 +363,7 @@ npm run db:triggers:remote   # 0004_flow_triggers.sql
 npm run db:snippets:remote   # 0005_saved_replies.sql
 npm run db:broadcast:remote  # 0006_broadcast.sql
 npm run db:index:remote      # 0010_message_indexes.sql
+npm run db:audit-index:remote # 0011_audit_indexes.sql
 npm run deploy
 ```
 
