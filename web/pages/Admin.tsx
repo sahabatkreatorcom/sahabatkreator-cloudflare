@@ -3,6 +3,7 @@ import { api } from "../api";
 import { Badge, EmptyState, Icon, Modal, Spinner, Toggle, useToast } from "../ui";
 import { formatCurrency, formatDate, formatNumber } from "../lib/format";
 import { useI18n } from "../lib/i18n";
+import AdminIntegrations from "./AdminIntegrations";
 
 interface Overview {
   tenants: {
@@ -469,6 +470,8 @@ export default function Admin() {
           )}
         </div>
       </div>
+
+      <AdminIntegrations />
 
       <div className="card" style={{ marginTop: 12, overflow: "hidden" }}>
         <div className="row admin-toolbar" style={{ padding: "12px 14px", gap: 8, flexWrap: "wrap" }}>

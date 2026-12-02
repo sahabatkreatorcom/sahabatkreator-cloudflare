@@ -24,6 +24,7 @@ import { resumeDueRuns, runFollowUps, runBroadcastQueue } from "./lib/flows";
 import { handleQueue } from "./queue";
 import { all } from "./lib/db";
 import { ctxOf } from "./lib/cache";
+import { alertError } from "./lib/alert";
 
 export { InboxRoom } from "./durable/inbox-room";
 
@@ -93,9 +94,30 @@ app.all("/api/*", (c) => c.json({ error: "not_found", path: c.req.path }, 404));
 app.get("*", (c) => c.env.ASSETS.fetch(c.req.raw));
 
 app.onError((err, c) => {
-  console.error("unhandled", c.get("requestId"), err.message, err.stack);
+  let requestId = "";
+  try {
+    requestId = c.get("requestId") ?? "";
+  } catch {
+    /* middleware may not have run */
+  }
+  console.error("unhandled", requestId, err.message, err.stack);
+
+  // Alerting is fire-and-forget: the response must not wait on Telegram, and a
+  // failure to notify must never turn into a second failure.
+  try {
+    const task = alertError(c.env, err, {
+      path: new URL(c.req.url).pathname,
+      requestId,
+    });
+    const ctx = ctxOf(c);
+    if (ctx) ctx.waitUntil(task);
+    else void task.catch(() => undefined);
+  } catch {
+    /* ignore */
+  }
+
   return c.json(
-    { error: "internal_error", message: "Terjadi kesalahan pada server.", requestId: c.get("requestId") },
+    { error: "internal_error", message: "Terjadi kesalahan pada server.", requestId },
     500,
   );
 });

@@ -193,7 +193,18 @@ sahabatkreator/
 │   │   ├── agentRunner.ts       # eksekusi satu turn agen end-to-end
 │   │   ├── publisher.ts         # mesin status publikasi
 │   │   ├── webhooks.ts          # normalisasi payload per platform
-│   │   ├── flows.ts             # mesin flow: trigger, langkah, delay, resume
+│   │   ├── flows/               # mesin flow, dipecah per tanggung jawab:
+│   │   │   ├── index.ts         #   permukaan publik (re-export)
+│   │   │   ├── types.ts         #   bentuk graph + helper murni (tanpa DB)
+│   │   │   ├── send.ts          #   kirim satu pesan flow ke channel
+│   │   │   ├── run.ts           #   siklus run: mulai, langkah demi langkah
+│   │   │   ├── triggers.ts      #   pemicu + cron delay/follow-up
+│   │   │   ├── broadcast.ts     #   audiens, pendaftaran, antrean kirim
+│   │   │   ├── approvals.ts     #   gerbang persetujuan manusia
+│   │   │   └── simulate.ts      #   dry run tombol "Test" (murni)
+│   │   ├── integrations.ts      # kredensial Resend/Telegram (terenkripsi)
+│   │   ├── email.ts             # kirim email via Resend + template
+│   │   ├── alert.ts             # alert error ke Telegram, dengan dedupe
 │   │   ├── limits.ts            # kuota paket: satu sumber, dipakai semua route
 │   │   ├── realtime.ts          # fan-out ke Durable Object
 │   │   ├── bridge.ts            # klien API bridge (accounts, posts, media)
@@ -331,26 +342,32 @@ jadi bundle harus ada sebelum test dijalankan.
 | Custom domain | `sahabatkreator.my.id` | apex, DNS + sertifikat dikelola Cloudflare |
 
 Secrets `ENCRYPTION_KEY`, `SESSION_SECRET`, `BRIDGE_API_KEY`, dan
-`OPENAI_COMPATIBLE_API_KEY` sudah terpasang. Migrasi `0001`–`0009` sudah dijalankan. Provider AI
+`OPENAI_COMPATIBLE_API_KEY` sudah terpasang. Migrasi `0001`–`0012` sudah dijalankan. Provider AI
 aktif saat ini adalah OpenRouter dengan model `meta-llama/llama-3.3-70b-instruct`; fallback Workers
 AI tetap aktif.
 
-> **Remediasi akun demo (dijalankan 2026-12-02).** Seed demo pernah masuk ke production, sehingga
-> `owner@sahabatkreator.com` masih memakai password `sahabat123` sebagai **super admin**, sementara
-> `agent@sahabatkreator.com` dan `bagas@sahabatkreator.com` (`bagas` adalah *admin* di tenant
-> `sahabatkreator`) masih memakai `agent123`. Ketiga password sudah dirotasi ke nilai acak dan sesi
-> kedua akun staf dicabut; `sahabat123` dan `agent123` sekarang ditolak dengan `401`. Sesi `owner@`
-> sengaja **tidak** dicabut agar tidak ter-logout — setelah masuk, ganti lagi lewat
-> **Settings → Keamanan**. Rotasi akun lain dengan:
+> **Database production di-reset pada 2026-12-02.** Seluruh data bisnis dikosongkan (296 baris
+> lintas 26 tabel); skema, `plans`, `ai_provider_settings`, dan `platform_integrations` dipertahankan.
+> Seed demo tidak pernah dijalankan lagi ke production, jadi tidak ada akun dengan password yang
+> tertulis di repo ini.
+>
+> Akun operator saat aktif: **`admin@sahabatkreator.my.id`** (`is_super_admin = 1`), workspace
+> `sahabatkreator` dengan paket `internal` — paket harga 0 yang tidak pernah ditawarkan ke pelanggan,
+> supaya workspace operator sendiri tidak terhitung sebagai MRR di konsol.
+>
+> Perintah operasional yang dipakai untuk ini:
 >
 > ```bash
-> npm run user:password -- <email> --remote [--revoke-sessions] [--password '<pw>']
+> npm run db:reset -- --remote          # dry run: tampilkan jumlah baris per tabel
+> npm run db:reset -- --remote --yes    # backup dulu, lalu kosongkan
+> npm run user:password -- <email> --remote [--revoke-sessions]
+> npm run user:promote -- <email> --remote [--demote]
 > ```
 >
-> Tanpa `--password`, perintah itu membuat password acak 20 karakter, menulis hash PBKDF2 yang
-> identik dengan `src/lib/crypto.ts`, lalu memverifikasi hasilnya dengan membaca ulang baris di D1.
-> Aplikasi belum punya alur "lupa password" (belum ada pengiriman email), jadi ini satu-satunya
-> jalur pemulihan akun.
+> `db:reset` menolak jalan tanpa `--yes`, dan menolak menghapus kalau backup gagal dibuat.
+> `user:promote --demote` menolak mencabut super admin terakhir kecuali diberi `--force`.
+> Aplikasi belum mengirim email sampai integrasi Resend diisi (lihat bagian **Integrasi**), jadi
+> selama itu pemulihan password tetap lewat `user:password`.
 
 Versi terakhir yang terpasang memuat **flow builder**, **enam jenis pemicu flow**,
 **broadcast bertahap**, **gerbang persetujuan**, **insight per node**, **balasan tersimpan**,
@@ -364,6 +381,7 @@ npm run db:snippets:remote   # 0005_saved_replies.sql
 npm run db:broadcast:remote  # 0006_broadcast.sql
 npm run db:index:remote      # 0010_message_indexes.sql
 npm run db:audit-index:remote # 0011_audit_indexes.sql
+npx wrangler d1 execute sahabatkreator --remote --file=./migrations/0012_integrations.sql
 npm run deploy
 ```
 
@@ -538,6 +556,51 @@ npx wrangler d1 migrations apply sahabatkreator --remote
 
 Langkah 1 penting: tanpa baseline, `apply` akan mencoba menjalankan `0001` lagi pada database yang
 tabelnya sudah ada.
+
+### 10. Integrasi: email (Resend) & alerting (Telegram)
+
+Keduanya diatur dari **Konsol Admin → Integrasi**, bukan lewat `wrangler secret put`. Alasannya
+operasional: mengganti API key Resend atau bot token Telegram tidak seharusnya menuntut redeploy,
+dan kredensial yang menempel di secret Worker cenderung jadi kredensial bersama yang tidak pernah
+di-rotasi.
+
+Konsekuensinya kredensial tersimpan di D1, jadi:
+
+- Disimpan **terenkripsi AES-GCM** (`platform_integrations.secret_enc`, kunci `ENCRYPTION_KEY`).
+  Barisnya diawali `v1:` dan tidak pernah dikembalikan oleh API — UI hanya menerima bentuk tersamar.
+- Menyimpan kredensial **ditolak** kalau `ENCRYPTION_KEY` belum dipasang. Tanpa itu `encryptSecret`
+  akan jatuh ke jalur plaintext, dan kredensial platform tidak boleh disimpan apa adanya.
+- Mengaktifkan integrasi yang belum lengkap ditolak (400), supaya tidak ada spanduk "tersimpan"
+  yang diikuti kegagalan kirim diam-diam.
+
+**Email — Resend.** Isi API key (diawali `re_`), alamat pengirim, dan nama pengirim. Domain pengirim
+harus sudah diverifikasi di Resend. Tombol **Kirim tes** mengirim ke alamat pengirim yang tersimpan —
+bukan ke isian formulir yang belum disimpan.
+
+Selama integrasi ini mati, `POST /api/auth/forgot` menjawab `503 email_not_configured` dengan pesan
+yang jelas. Itu satu-satunya jawaban yang berbeda menurut konfigurasi server, dan sengaja: jawaban
+itu sama untuk semua alamat, jadi tidak bisa dipakai menebak email mana yang terdaftar.
+
+**Alerting — Telegram.** Isi bot token dan chat ID (angka, negatif untuk grup, atau `@namakanal`).
+Yang dikirim: error tak tertangani di `app.onError` dan job antrean yang gagal. Dua pengaman supaya
+chat tidak dibanjiri saat outage:
+
+1. **Dedupe** — tanda tangan error yang sama dilaporkan maksimal sekali per 10 menit.
+2. **Batas laju** — maksimal 20 pesan per 5 menit, apa pun isinya.
+
+Keduanya memakai `audit_log` sebagai penghitung, sama seperti throttle login: tidak perlu storage
+atau binding baru. Kalau alerting mati, semuanya menjadi no-op — Worker tidak pernah gagal karena
+tidak bisa mengirim notifikasi.
+
+### 11. Lupa password
+
+`POST /api/auth/forgot` membuat token 32 byte, menyimpan **hash SHA-256**-nya (bukan tokennya),
+berlaku 60 menit, dan menghapus token lama milik akun itu sehingga tautan di email sebelumnya mati.
+`POST /api/auth/reset` memakai token sekali, mengganti password, **menghapus semua sesi** akun
+tersebut, dan membatalkan token lain yang belum terpakai.
+
+Balasannya selalu sama untuk email terdaftar maupun tidak, jadi endpoint ini tidak bisa dipakai
+untuk memastikan apakah seseorang punya akun. Permintaan dibatasi 5 per 15 menit per IP.
 
 ---
 

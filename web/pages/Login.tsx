@@ -6,7 +6,15 @@ import LanguageSwitch from "../components/LanguageSwitch";
 import PasswordInput from "../components/PasswordInput";
 import type { Branding } from "../App";
 
-export default function Login({ branding, onDone }: { branding: Branding; onDone: () => void }) {
+export default function Login({
+  branding,
+  onDone,
+  onForgot,
+}: {
+  branding: Branding;
+  onDone: () => void;
+  onForgot: () => void;
+}) {
   const { t } = useI18n();
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
@@ -139,7 +147,19 @@ export default function Login({ branding, onDone }: { branding: Branding; onDone
           </div>
 
           <div className="field">
-            <label>{t("auth.password")}</label>
+            <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+              <label>{t("auth.password")}</label>
+              {mode === "login" && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: "0 4px", height: "auto", fontSize: 12 }}
+                  onClick={onForgot}
+                >
+                  {t("auth.forgot")}
+                </button>
+              )}
+            </div>
             <PasswordInput
               value={password}
               onChange={setPassword}

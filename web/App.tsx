@@ -6,6 +6,8 @@ import InstallPrompt from "./components/InstallPrompt";
 import { I18nProvider, useI18n } from "./lib/i18n";
 import { MOBILE_NAV, navFor, navItemFor, type NavItem } from "./lib/nav";
 import Login from "./pages/Login";
+import Forgot from "./pages/Forgot";
+import ResetPassword from "./pages/Reset";
 import Dashboard from "./pages/Dashboard";
 import Inbox from "./pages/Inbox";
 import Contacts from "./pages/Contacts";
@@ -173,10 +175,41 @@ function Shell() {
     );
   }
 
+  // Public auth screens. They must render before the session gate below: someone
+  // following a reset link is, by definition, signed out.
+  if (path === "/forgot") {
+    return (
+      <Forgot
+        branding={branding}
+        onBack={() => {
+          window.history.pushState({}, "", "/");
+          setPath("/");
+        }}
+      />
+    );
+  }
+
+  if (path === "/reset") {
+    return (
+      <ResetPassword
+        branding={branding}
+        onBack={() => {
+          // Drop the token from the address bar so a refresh cannot replay it.
+          window.history.replaceState({}, "", "/");
+          setPath("/");
+        }}
+      />
+    );
+  }
+
   if (!me) {
     return (
       <Login
         branding={branding}
+        onForgot={() => {
+          window.history.pushState({}, "", "/forgot");
+          setPath("/forgot");
+        }}
         onDone={async () => {
           await refreshMe();
           navigate("/");

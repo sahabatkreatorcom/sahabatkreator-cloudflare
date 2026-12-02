@@ -11,6 +11,7 @@ import { publishPost } from "./lib/publisher";
 import { executeAgentReply } from "./lib/agentRunner";
 import { runFlowsForMessage } from "./lib/flows";
 import { ensureFreshChannel } from "./lib/social";
+import { alertError } from "./lib/alert";
 import type { Tenant, Channel } from "./types";
 
 export async function handleQueue(batch: MessageBatch<JobMessage>, env: Env): Promise<void> {
@@ -20,6 +21,14 @@ export async function handleQueue(batch: MessageBatch<JobMessage>, env: Env): Pr
       message.ack();
     } catch (err) {
       console.error("job_failed", message.body?.type, (err as Error).message);
+
+      // A job that keeps failing ends up in the DLQ, where nothing looks at it.
+      // Alerting here is the only way an operator finds out before a customer
+      // does. `alert()` dedupes, so a hot loop reports once, not per message.
+      void alertError(env, err, { path: `queue:${message.body?.type ?? "unknown"}` }).catch(
+        () => undefined,
+      );
+
       message.retry({ delaySeconds: Math.min(60, 5 * message.attempts) });
     }
   }

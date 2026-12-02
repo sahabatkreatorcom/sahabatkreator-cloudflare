@@ -12,6 +12,15 @@ import {
   type AiProviderConfig,
   type AiProviderInput,
 } from "../lib/ai-provider";
+import {
+  IntegrationError,
+  integrationStatus,
+  loadIntegration,
+  publicIntegration,
+  saveIntegration,
+} from "../lib/integrations";
+import { sendEmail, testEmail } from "../lib/email";
+import { formatAlert, sendTelegram } from "../lib/alert";
 
 /**
  * Platform operator console — cross-tenant by design.
@@ -450,6 +459,134 @@ admin.post("/ai-provider/test", async (c) => {
       status,
     );
   }
+});
+
+// ─── Integrations ───────────────────────────────────────────────────────────
+//
+// Resend and Telegram credentials are configured here instead of with
+// `wrangler secret put`, so rotating a token needs no redeploy. The secret half
+// is encrypted at rest and never returned — the UI only sees a mask.
+
+function integrationId(value: string): "email" | "telegram" | null {
+  return value === "email" || value === "telegram" ? value : null;
+}
+
+admin.get("/integrations", async (c) => {
+  return c.json(await integrationStatus(c.env));
+});
+
+admin.put("/integrations/:id", async (c) => {
+  const id = integrationId(c.req.param("id"));
+  if (!id) return c.json({ error: "not_found" }, 404);
+
+  const operator = c.get("admin");
+  const body = await c.req
+    .json<{ enabled?: unknown; config?: Record<string, unknown>; secret?: Record<string, unknown> }>()
+    .catch(() => ({}) as { enabled?: unknown; config?: Record<string, unknown>; secret?: Record<string, unknown> });
+
+  try {
+    const saved = await saveIntegration(c.env, id, body);
+
+    await audit(c.env.DB, {
+      userId: operator.id,
+      action: "admin.integration.update",
+      target: id,
+      // Which fields changed — never the values.
+      meta: {
+        enabled: saved.enabled,
+        config: Object.keys(body.config ?? {}),
+        secret: Object.keys(body.secret ?? {}),
+      },
+      ip: clientIp(c),
+    });
+
+    return c.json({ integration: publicIntegration(saved) });
+  } catch (err) {
+    if (err instanceof IntegrationError) {
+      return c.json({ error: "invalid_integration", message: err.message }, err.status as 400 | 409);
+    }
+    throw err;
+  }
+});
+
+admin.post("/integrations/:id/test", async (c) => {
+  const id = integrationId(c.req.param("id"));
+  if (!id) return c.json({ error: "not_found" }, 404);
+
+  const operator = c.get("admin");
+  const body = await c.req
+    .json<{ to?: string }>()
+    .catch(() => ({} as { to?: string }));
+
+  if (id === "email") {
+    // The form is saved first, so this reads exactly what the app would use.
+    const loaded = await loadIntegration(c.env, "email");
+    if (!loaded.enabled) {
+      return c.json(
+        { ok: false, error: "not_enabled", message: "Aktifkan integrasi email dulu, lalu simpan." },
+        400,
+      );
+    }
+
+    const to = (body.to ?? operator.email ?? "").trim();
+    if (!to) return c.json({ ok: false, error: "missing_recipient", message: "Alamat tujuan kosong." }, 400);
+
+    const tenant = await one<{ primary_color: string }>(
+      c.env.DB,
+      `SELECT primary_color FROM tenants ORDER BY created_at ASC LIMIT 1`,
+    );
+    const template = testEmail({
+      appName: c.env.APP_NAME ?? "SahabatKreator",
+      primaryColor: tenant?.primary_color ?? "#6D5EF8",
+    });
+
+    const result = await sendEmail(c.env, { to, ...template });
+    if (!result.ok) {
+      return c.json({ ok: false, error: result.error, message: result.message }, 502);
+    }
+
+    await audit(c.env.DB, {
+      userId: operator.id,
+      action: "admin.integration.test",
+      target: "email",
+      meta: { to },
+      ip: clientIp(c),
+    });
+
+    return c.json({ ok: true, to, id: result.id });
+  }
+
+  const loaded = await loadIntegration(c.env, "telegram");
+  if (!loaded.enabled) {
+    return c.json(
+      { ok: false, error: "not_enabled", message: "Aktifkan integrasi Telegram dulu, lalu simpan." },
+      400,
+    );
+  }
+
+  const result = await sendTelegram(
+    c.env,
+    formatAlert(c.env, {
+      level: "info",
+      title: "Tes alerting",
+      detail: "Kalau Anda membaca ini, alert error akan sampai ke chat ini.",
+      path: "admin console",
+    }),
+  );
+
+  if (!result.ok) {
+    return c.json({ ok: false, error: result.error, message: result.message }, 502);
+  }
+
+  await audit(c.env.DB, {
+    userId: operator.id,
+    action: "admin.integration.test",
+    target: "telegram",
+    meta: {},
+    ip: clientIp(c),
+  });
+
+  return c.json({ ok: true });
 });
 
 export default admin;

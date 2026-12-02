@@ -26,7 +26,15 @@ export default defineConfig(async () => {
         wrangler: { configPath: "./wrangler.jsonc" },
         // Never reach for real Cloudflare resources from a test run.
         remoteBindings: false,
-        miniflare: { bindings: { TEST_MIGRATIONS: migrations, TEST_SEED: seed } },
+        miniflare: {
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            TEST_SEED: seed,
+            // Required by the integration tests: secrets are refused without it,
+            // which is the production behaviour too (see lib/integrations.ts).
+            ENCRYPTION_KEY: "vitest-encryption-key-not-a-real-secret",
+          },
+        },
       }),
     ],
     test: {

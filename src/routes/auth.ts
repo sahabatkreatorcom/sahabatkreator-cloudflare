@@ -1,9 +1,11 @@
 import { Hono } from "hono";
 import type { Env, Variables } from "../types";
 import { one, run, audit } from "../lib/db";
-import { hashPassword, verifyPassword, newId, randomToken } from "../lib/crypto";
+import { hashPassword, verifyPassword, newId, randomToken, sha256 } from "../lib/crypto";
 import { quotaFor, quotaPayload } from "../lib/limits";
 import { loginThrottle } from "../lib/throttle";
+import { passwordResetEmail, sendEmail } from "../lib/email";
+import { loadIntegration } from "../lib/integrations";
 import { CACHE_TTL, cachedJson, ctxOf, edgeKey, workspacesKey } from "../lib/cache";
 import {
   createSession,
@@ -170,6 +172,180 @@ auth.post("/login", async (c) => {
   return c.json({
     user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatar_url },
   });
+});
+
+// ─── Password reset ─────────────────────────────────────────────────────────
+//
+// Two rules shape this flow:
+//   1. `POST /forgot` answers identically whether or not the account exists, so
+//      it cannot be used to enumerate registered emails.
+//   2. The token is stored as a SHA-256 hash, is single-use, and expires. A dump
+//      of `password_resets` is therefore not enough to take over an account.
+
+const RESET_TTL_MINUTES = 60;
+const RESET_WINDOW_MINUTES = 15;
+const MAX_RESET_REQUESTS_PER_IP = 5;
+
+function requestIp(c: { req: { header: (k: string) => string | undefined } }): string | null {
+  return c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for") ?? null;
+}
+
+auth.post("/forgot", async (c) => {
+  const body = await c.req
+    .json<{ email?: string }>()
+    .catch(() => ({} as { email?: string }));
+  const email = (body.email ?? "").trim().toLowerCase();
+  const ip = requestIp(c);
+
+  if (!email || !email.includes("@")) {
+    return c.json({ error: "invalid_email", message: "Format email tidak valid." }, 400);
+  }
+
+  // Checked before any work, and before the account lookup, so the limit itself
+  // reveals nothing about which addresses are registered.
+  const recent = await one<{ c: number }>(
+    c.env.DB,
+    `SELECT COUNT(*) AS c FROM audit_log
+     WHERE action = 'password.forgot' AND ip = ? AND created_at >= datetime('now', ?)`,
+    ip,
+    `-${RESET_WINDOW_MINUTES} minutes`,
+  );
+  if ((recent?.c ?? 0) >= MAX_RESET_REQUESTS_PER_IP) {
+    return c.json(
+      {
+        error: "too_many_attempts",
+        message: `Terlalu banyak permintaan. Coba lagi dalam ${RESET_WINDOW_MINUTES} menit.`,
+      },
+      429,
+      { "retry-after": String(RESET_WINDOW_MINUTES * 60) },
+    );
+  }
+
+  await audit(c.env.DB, { action: "password.forgot", target: email, ip });
+
+  // System-level, not account-level: it is safe (and much more useful) to say
+  // that delivery is off, because that answer is the same for every address.
+  const emailIntegration = await loadIntegration(c.env, "email");
+  if (!emailIntegration.enabled || !emailIntegration.secret.apiKey || !emailIntegration.config.fromAddress) {
+    return c.json(
+      {
+        error: "email_not_configured",
+        message: "Pengiriman email belum aktif di server ini. Hubungi admin platform untuk mengatur ulang password.",
+      },
+      503,
+    );
+  }
+
+  const ok = {
+    ok: true,
+    message: "Kalau email itu terdaftar, tautan atur ulang password sudah dikirim.",
+  };
+
+  const user = await one<{ id: string; email: string; name: string }>(
+    c.env.DB,
+    `SELECT id, email, name FROM users WHERE email = ?`,
+    email,
+  );
+  if (!user) return c.json(ok);
+
+  // One live token per account: requesting again invalidates the previous link,
+  // so an old email left in an inbox cannot be used later.
+  await run(c.env.DB, `DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL`, user.id);
+
+  const token = randomToken(32);
+  await run(
+    c.env.DB,
+    `INSERT INTO password_resets (id, user_id, token_hash, expires_at, ip)
+     VALUES (?, ?, ?, datetime('now', ?), ?)`,
+    newId("pr"),
+    user.id,
+    await sha256(token),
+    `+${RESET_TTL_MINUTES} minutes`,
+    ip,
+  );
+
+  const base = (c.env.APP_URL || "https://sahabatkreator.my.id").replace(/\/$/, "");
+  const tenant = await one<{ primary_color: string }>(
+    c.env.DB,
+    `SELECT t.primary_color FROM tenants t
+     JOIN memberships m ON m.tenant_id = t.id
+     WHERE m.user_id = ? AND m.status = 'active'
+     ORDER BY m.created_at ASC LIMIT 1`,
+    user.id,
+  );
+
+  const template = passwordResetEmail({
+    appName: c.env.APP_NAME ?? "SahabatKreator",
+    primaryColor: tenant?.primary_color ?? "#6D5EF8",
+    name: user.name || user.email.split("@")[0],
+    resetUrl: `${base}/reset?token=${encodeURIComponent(token)}`,
+    expiresMinutes: RESET_TTL_MINUTES,
+  });
+
+  const sent = await sendEmail(c.env, { to: user.email, ...template });
+  if (!sent.ok) {
+    // The visitor still gets the neutral answer; the operator gets the detail.
+    console.error("password_reset_email_failed", sent.error, sent.message);
+    await audit(c.env.DB, {
+      userId: user.id,
+      action: "password.reset_email_failed",
+      target: user.email,
+      meta: { error: sent.error },
+      ip,
+    });
+  }
+
+  return c.json(ok);
+});
+
+auth.post("/reset", async (c) => {
+  const body = await c.req
+    .json<{ token?: string; password?: string }>()
+    .catch(() => ({} as { token?: string; password?: string }));
+  const token = (body.token ?? "").trim();
+  const password = body.password ?? "";
+
+  if (!token) {
+    return c.json({ error: "invalid_token", message: "Tautan tidak valid." }, 400);
+  }
+  if (password.length < 8) {
+    return c.json({ error: "weak_password", message: "Password minimal 8 karakter." }, 400);
+  }
+
+  const row = await one<{ id: string; user_id: string }>(
+    c.env.DB,
+    `SELECT id, user_id FROM password_resets
+     WHERE token_hash = ? AND used_at IS NULL AND expires_at > datetime('now')`,
+    await sha256(token),
+  );
+
+  if (!row) {
+    return c.json(
+      { error: "invalid_token", message: "Tautan sudah kedaluwarsa atau pernah dipakai. Minta tautan baru." },
+      400,
+    );
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).bind(
+      await hashPassword(password),
+      row.user_id,
+    ),
+    c.env.DB.prepare(`UPDATE password_resets SET used_at = datetime('now') WHERE id = ?`).bind(row.id),
+    // A reset means "the old credential may be compromised": every existing
+    // session dies, and so does every other outstanding link.
+    c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(row.user_id),
+    c.env.DB.prepare(`DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL`).bind(row.user_id),
+  ]);
+
+  await audit(c.env.DB, {
+    userId: row.user_id,
+    action: "password.reset",
+    target: row.user_id,
+    ip: requestIp(c),
+  });
+
+  return c.json({ ok: true });
 });
 
 auth.post("/signup", async (c) => {
