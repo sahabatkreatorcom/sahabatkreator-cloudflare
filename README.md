@@ -167,6 +167,12 @@ butuh body ter-buffer, dan menampung 25 MB di memori Worker per colo bukan pertu
 user, dan menyajikan sesi, role, atau kuota yang basi adalah bug korektness — bukan trade-off
 performa. D1 tetap sumber kebenaran untuk apa pun yang bisa diubah user.
 
+**Batas purge:** Cache API bersifat **per-colo**. Purge setelah simpan settings hanya membersihkan
+colo yang menangani request itu; colo lain bisa menyajikan branding lama sampai TTL (300 s) habis.
+Untuk branding ini bisa diterima — perubahan logo telat beberapa menit, bukan data salah. Jangan
+memakai pola yang sama untuk data yang sensitif terhadap staleness. Kalau nanti butuh purge global,
+itu alasan sah untuk kembali ke KV dengan scope `Workers KV Storage`.
+
 ---
 
 ## Struktur proyek
@@ -230,7 +236,8 @@ sahabatkreator/
 │   ├── 0006_broadcast.sql       # antrean enrollment + contoh flow broadcast
 │   ├── 0007_plans_admin.sql     # tabel plans (sumber limit) + indeks console
 │   ├── 0008_bridge_channels.sql # kolom is_bridge + tabel bridge_pending
-│   └── 0009_ai_provider.sql     # tabel ai_provider_settings (transport AI)
+│   ├── 0009_ai_provider.sql     # tabel ai_provider_settings (transport AI)
+│   └── 0010_message_indexes.sql # index (tenant_id, created_at) untuk dashboard/inbox
 └── wrangler.jsonc
 ```
 
@@ -266,6 +273,31 @@ Akun demo:
 > retrieval (menjawab dari knowledge base tanpa model). Untuk menguji model sungguhan, jalankan
 > `wrangler dev --remote` atau deploy.
 
+### Test
+
+```bash
+npm test           # sekali jalan
+npm run test:watch # mode watch
+```
+
+Test berjalan di runtime Workers asli (`workerd`) lewat `@cloudflare/vitest-plugin`, memakai D1/R2/Queue
+lokal, dan menerapkan migrasi + seed yang sama dengan production — jadi fixture-nya nyata, bukan mock.
+
+Yang dijaga saat ini:
+
+| File | Fokus |
+|---|---|
+| `test/tenant-isolation.test.ts` | resource tenant lain harus `404`/`403`, `x-tenant` asing ditolak, tenant suspended diblokir, cookie palsu ditolak |
+| `test/quota.test.ts` | penambahan yang melewati limit paket ditolak; helper paginasi |
+
+Isolasi tenant diuji lewat HTTP, bukan unit test, karena D1 tidak punya row-level security —
+satu `WHERE tenant_id = ?` yang terlewat adalah kebocoran data, dan hanya request sungguhan yang
+membuktikannya.
+
+CI menjalankan `typecheck` → `build` → `test` pada setiap push dan pull request
+(`.github/workflows/ci.yml`). Urutannya penting: Worker mem-bind `assets.directory: ./dist/web`,
+jadi bundle harus ada sebelum test dijalankan.
+
 ---
 
 ## Deploy ke Cloudflare
@@ -280,6 +312,7 @@ Akun demo:
 | Queue | `sahabatkreator-jobs` + `sahabatkreator-dlq` | — |
 | Durable Object | `InboxRoom` | satu instance per tenant |
 | Cron | `*/5 * * * *` | publisher sweeper + resume flow yang tertahan di node delay |
+| Cron | `0 3 * * *` | housekeeping harian: sesi & OAuth state kedaluwarsa, `webhook_events` >30 hari, refresh token channel |
 | Custom domain | `sahabatkreator.my.id` | apex, DNS + sertifikat dikelola Cloudflare |
 
 Secrets `ENCRYPTION_KEY`, `SESSION_SECRET`, `BRIDGE_API_KEY`, dan
@@ -297,6 +330,7 @@ npm run db:flows:remote      # 0003_flows.sql
 npm run db:triggers:remote   # 0004_flow_triggers.sql
 npm run db:snippets:remote   # 0005_saved_replies.sql
 npm run db:broadcast:remote  # 0006_broadcast.sql
+npm run db:index:remote      # 0010_message_indexes.sql
 npm run deploy
 ```
 
@@ -354,7 +388,45 @@ bridge tidak menyimpan token lokal, jadi tidak terpengaruh rotasi ini.
 npm run deploy
 ```
 
-### 5. Domain
+### 5. Deploy lewat GitHub Actions
+
+`.github/workflows/deploy.yml` menjalankan `typecheck` → `build` → `test` → `wrangler deploy`.
+Pemicunya `workflow_dispatch` (manual) supaya satu merge tidak langsung menembak production;
+buka komentar blok `push:` di file itu kalau ingin deploy otomatis setelah CI hijau di `main`.
+
+Dua secret yang perlu disiapkan di repo (Settings → Secrets and variables → Actions):
+
+| Secret | Isi |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | API token dengan scope di tabel bawah |
+| `CLOUDFLARE_ACCOUNT_ID` | Account ID Cloudflare |
+
+#### Scope API token yang dibutuhkan
+
+Buat di **My Profile → API Tokens → Create Token → Custom token**, lalu beri izin berikut.
+
+| Scope | Level | Dipakai untuk |
+|---|---|---|
+| Workers Scripts | Edit | `wrangler deploy`, `wrangler secret put`, migrasi Durable Object |
+| D1 | Edit | `wrangler d1 create`, `d1 execute --remote` (migrasi) |
+| Workers R2 Storage | Edit | `r2 bucket create`, objek media |
+| Queues | Edit | membuat queue + dead-letter queue |
+| Workers Routes | Edit | memasang Workers Custom Domain `sahabatkreator.my.id` |
+| Zone | Read | membaca zone saat memasang custom domain |
+| Account Settings | Read | `wrangler whoami` dan resolusi account |
+
+Opsional:
+
+| Scope | Level | Kapan perlu |
+|---|---|---|
+| Workers KV Storage | Edit | **hanya** kalau nanti kembali memakai KV untuk purge cache global. Saat ini tidak dipakai — lihat bagian [Cache](#cache) |
+| Workers AI | Read | tidak wajib untuk binding `ai`; pemanggilan runtime memakai identitas Worker |
+| Workers Scripts | Read | `wrangler tail` dan inspeksi deployment |
+
+Token yang dipakai sekarang **tidak** punya `Workers KV Storage` — itu sebabnya binding KV dihapus
+daripada memperluas izin token untuk sesuatu yang tidak terpakai.
+
+### 6. Domain
 
 Apex `sahabatkreator.my.id` sudah terpasang sebagai **Workers Custom Domain** lewat blok
 `routes` di `wrangler.jsonc`:
@@ -372,10 +444,19 @@ ganti `pattern` dan `APP_URL`, lalu `npm run deploy` lagi. Subdomain tambahan (m
 > `APP_URL` dipakai untuk CORS dan URL callback OAuth. Kalau domain berubah, callback yang
 > terdaftar di Meta/X/TikTok/LinkedIn juga harus diperbarui.
 
-### 6. Cron
+### 7. Cron
 
-`wrangler.jsonc` sudah mendefinisikan `*/5 * * * *` untuk menerbitkan post jatuh tempo,
-memulihkan post macet, dan membersihkan sesi kedaluwarsa.
+`wrangler.jsonc` mendefinisikan dua cron:
+
+| Cron | Tugas |
+|---|---|
+| `*/5 * * * *` | menerbitkan post jatuh tempo, memulihkan post macet, resume flow tertahan, follow-up, drain antrean broadcast |
+| `0 3 * * *` | housekeeping harian: hapus sesi & OAuth state kedaluwarsa, `webhook_events` >30 hari, lalu enqueue `refresh_tokens` per tenant |
+
+`event.cron` menentukan cabang mana yang jalan, jadi ekspresi di sini **harus** sama persis dengan
+`DAILY_CRON` di `src/index.ts`. Sebelumnya cabang housekeeping memakai fallback
+`|| event.cron === "*/5 * * * *"` sehingga kondisinya selalu benar dan housekeeping berjalan
+setiap 5 menit, bukan sekali sehari.
 
 ---
 
@@ -810,6 +891,18 @@ curl -X POST https://sahabatkreator.my.id/api/v1/posts \
 - API key: hanya hash yang disimpan, prefix untuk identifikasi
 - Idempotensi pesan masuk: `external_id` unik per tenant
 - Audit log untuk aksi sensitif (login, perubahan anggota, channel, konten)
+- Isolasi tenant diuji lewat HTTP di `test/tenant-isolation.test.ts` dan dijaga CI
+
+### Token & kredensial di mesin developer
+
+`token.txt` (berisi `CLOUDFLARE_TOKEN` dan `sk_api_...`) sudah masuk `.gitignore`, tapi tetap
+plaintext di disk. Kalau file itu pernah tersalin ke chat, screenshot, atau mesin lain, anggap
+bocor dan **rotasi**:
+
+1. Cloudflare → My Profile → API Tokens → Roll/regenerate token, lalu simpan ke password manager.
+2. `npx wrangler secret put BRIDGE_API_KEY` dengan key baru dari dashboard sahabatkreator.com.
+3. Hapus `token.txt` dari disk; pakai environment variable sesi (`export CLOUDFLARE_API_TOKEN=...`)
+   atau secret store OS, bukan file di folder proyek.
 
 ---
 

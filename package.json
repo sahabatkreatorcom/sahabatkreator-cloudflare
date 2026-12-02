@@ -24,7 +24,11 @@
     "db:broadcast:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0006_broadcast.sql",
     "db:plans": "wrangler d1 execute sahabatkreator --local --file=./migrations/0007_plans_admin.sql",
     "db:plans:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0007_plans_admin.sql",
-    "typecheck": "tsc --noEmit"
+    "db:index": "wrangler d1 execute sahabatkreator --local --file=./migrations/0010_message_indexes.sql",
+    "db:index:remote": "wrangler d1 execute sahabatkreator --remote --file=./migrations/0010_message_indexes.sql",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "hono": "^4.6.14",
@@ -33,6 +37,7 @@
     "reactflow": "^11.11.4"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.2",
     "@cloudflare/workers-types": "^5.20261129.1",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
@@ -41,6 +46,7 @@
     "playwright": "^1.65.1",
     "typescript": "^5.7.2",
     "vite": "^5.4.11",
+    "vitest": "^4.1.12",
     "wrangler": "^4.169.1"
   }
 }

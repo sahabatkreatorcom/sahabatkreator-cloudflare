@@ -146,6 +146,75 @@ export async function resolveTenant(
 }
 
 /**
+ * Resolve the request's tenant **and** the caller's role in one query.
+ *
+ * The previous flow cost up to four sequential D1 round-trips per request
+ * (session, custom domain, membership, role). Resolution is a priority list, so
+ * it is expressed as a single ORDER BY instead of a chain of awaits:
+ *
+ *   1. custom white-label domain   (skipped for workers.dev / localhost)
+ *   2. /t/:slug path prefix
+ *   3. `x-tenant` header
+ *   4. the user's own membership (oldest first)
+ *   5. the platform default tenant
+ *
+ * The LEFT JOIN carries `role`, which preserves the 403-vs-404 distinction: a
+ * host that maps to a tenant the caller does not belong to still returns that
+ * tenant with `role = null` (→ 403 forbidden), rather than falling through to
+ * "no tenant" (→ 404).
+ */
+export async function resolveTenantWithRole(
+  c: Ctx,
+  user: AuthUser | null,
+): Promise<{ tenant: Tenant; role: Role | null } | null> {
+  const rawHost = c.req.header("host")?.split(":")[0] ?? "";
+  const host =
+    rawHost && !rawHost.endsWith("workers.dev") && !rawHost.startsWith("localhost") && !rawHost.startsWith("127.")
+      ? rawHost
+      : "";
+  const pathSlug = new URL(c.req.url).pathname.match(/^\/t\/([a-z0-9-]+)/i)?.[1] ?? null;
+  const headerSlug = c.req.header("x-tenant") ?? null;
+  const defaultSlug = c.env.DEFAULT_TENANT ?? null;
+
+  const row = await one<Tenant & { role: Role | null }>(
+    c.env.DB,
+    `SELECT t.*, m.role AS role
+     FROM tenants t
+     LEFT JOIN memberships m
+       ON m.tenant_id = t.id AND m.user_id = ? AND m.status = 'active'
+     WHERE (? <> '' AND t.domain = ?)
+        OR t.slug = ?
+        OR t.slug = ?
+        OR t.slug = ?
+        OR m.role IS NOT NULL
+     ORDER BY
+       CASE
+         WHEN ? <> '' AND t.domain = ? THEN 0
+         WHEN t.slug = ? THEN 1
+         WHEN t.slug = ? THEN 2
+         WHEN m.role IS NOT NULL THEN 3
+         ELSE 4
+       END ASC,
+       m.created_at ASC
+     LIMIT 1`,
+    user?.id ?? null,
+    host,
+    host,
+    pathSlug,
+    headerSlug,
+    defaultSlug,
+    host,
+    host,
+    pathSlug,
+    headerSlug,
+  );
+
+  if (!row) return null;
+  const { role, ...tenant } = row;
+  return { tenant: tenant as Tenant, role: role ?? null };
+}
+
+/**
  * Invalidate every public edge-cache entry that could be showing this tenant.
  *
  * Called after a tenant write (settings, operator console). Without it the
@@ -166,6 +235,13 @@ export async function purgeTenantPublicCache(
   await purgeKeys([...brandingKeys(tenant, extraHosts), workspacesKey()]);
 }
 
+// ─── Middleware ─────────────────────────────────────────────────────────────
+
+/**
+ * Spot-check a role for a specific tenant. Not used by the middleware path
+ * (which gets the role from `resolveTenantWithRole`), only by `hasRole()` for
+ * one-off checks outside the request's resolved tenant.
+ */
 async function roleFor(db: D1Database, tenantId: string, userId: string): Promise<Role | null> {
   const row = await one<{ role: Role }>(
     db,
@@ -176,8 +252,6 @@ async function roleFor(db: D1Database, tenantId: string, userId: string): Promis
   return row?.role ?? null;
 }
 
-// ─── Middleware ─────────────────────────────────────────────────────────────
-
 /** Rejects anonymous requests. */
 export const requireAuth: MiddlewareHandler<{ Bindings: Env; Variables: Variables }> = async (
   c,
@@ -186,10 +260,10 @@ export const requireAuth: MiddlewareHandler<{ Bindings: Env; Variables: Variable
   const loaded = await loadSession(c);
   if (!loaded) return c.json({ error: "unauthorized", message: "Sesi tidak valid." }, 401);
 
-  const tenant = await resolveTenant(c, loaded.user);
-  if (!tenant) return c.json({ error: "no_tenant", message: "Workspace tidak ditemukan." }, 404);
+  const resolved = await resolveTenantWithRole(c, loaded.user);
+  if (!resolved) return c.json({ error: "no_tenant", message: "Workspace tidak ditemukan." }, 404);
 
-  const role = await roleFor(c.env.DB, tenant.id, loaded.user.id);
+  const { tenant, role } = resolved;
   if (!role) {
     return c.json({ error: "forbidden", message: "Anda bukan anggota workspace ini." }, 403);
   }
@@ -213,10 +287,14 @@ export const optionalAuth: MiddlewareHandler<{ Bindings: Env; Variables: Variabl
 ) => {
   const loaded = await loadSession(c);
   if (loaded) {
-    const tenant = await resolveTenant(c, loaded.user);
-    const role = tenant ? await roleFor(c.env.DB, tenant.id, loaded.user.id) : null;
-    if (tenant && role) {
-      c.set("auth", { user: loaded.user, tenant, role, sessionId: loaded.session.session_id });
+    const resolved = await resolveTenantWithRole(c, loaded.user);
+    if (resolved?.role) {
+      c.set("auth", {
+        user: loaded.user,
+        tenant: resolved.tenant,
+        role: resolved.role,
+        sessionId: loaded.session.session_id,
+      });
     }
   }
   await next();

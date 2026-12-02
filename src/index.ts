@@ -102,6 +102,13 @@ app.onError((err, c) => {
 
 // ─── Scheduled work ─────────────────────────────────────────────────────────
 
+/**
+ * Must stay in sync with `triggers.crons` in wrangler.jsonc. The worker gets one
+ * `scheduled` event per registered cron, and `event.cron` identifies which one
+ * fired — so housekeeping has to match its own expression exactly.
+ */
+const DAILY_CRON = "0 3 * * *";
+
 async function scheduled(event: ScheduledController, env: Env): Promise<void> {
   const jobs: Promise<unknown>[] = [];
 
@@ -155,8 +162,11 @@ async function scheduled(event: ScheduledController, env: Env): Promise<void> {
     );
   }
 
-  // 4. Daily housekeeping (runs on the 03:xx tick).
-  if (event.cron?.startsWith("0 3") || event.cron === "*/5 * * * *") {
+  // 4. Daily housekeeping. Keyed to the exact cron expression, not a prefix or
+  // a fallback: the previous `|| event.cron === "*/5 * * * *"` made this branch
+  // always true, so deletes and per-tenant token refresh ran every 5 minutes
+  // instead of once a day.
+  if (event.cron === DAILY_CRON) {
     await run(env.DB, `DELETE FROM sessions WHERE expires_at < datetime('now')`);
     await run(env.DB, `DELETE FROM oauth_states WHERE expires_at < datetime('now')`);
     await run(

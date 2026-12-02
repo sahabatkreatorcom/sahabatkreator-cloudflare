@@ -83,9 +83,10 @@
     "binding": "AI"
   },
 
-  // Publish sweeper + inbox reconciliation.
+  // Publish sweeper + inbox reconciliation, plus a daily housekeeping tick.
+  // The daily expression must match `DAILY_CRON` in src/index.ts.
   "triggers": {
-    "crons": ["*/5 * * * *"]
+    "crons": ["*/5 * * * *", "0 3 * * *"]
   },
 
   "vars": {
